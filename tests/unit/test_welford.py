@@ -1,7 +1,8 @@
 import ctypes, math, pathlib, statistics
 import pytest
 
-LIB = pathlib.Path(__file__).resolve().parents[2] / "build" / "libwelford.so"
+import os
+LIB = os.environ.get("WELFORD_LIB") or str(pathlib.Path(__file__).resolve().parents[2] / "build" / "libwelford.so")
 lib = ctypes.CDLL(str(LIB))
 
 class WelfordState(ctypes.Structure):
