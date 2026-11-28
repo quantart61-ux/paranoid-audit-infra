@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+find tests/fixtures -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
 echo "[1/5] Python syntax"
 .venv/bin/python -m compileall -q governance tests
 
