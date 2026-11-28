@@ -14,6 +14,9 @@ echo "[3/5] Tests (release)"
 echo "[4/5] Tests (ASan+UBSan)"
 ./san.sh | tail -3
 
+echo "[4b] Zero-allocation hot loop"
+./alloc.sh
+
 echo "[5/5] Spec files present"
 for f in AGENTS.md docs/MASTER_ARCHITECTURE_SPEC.md docs/ABI_CONTRACT.md \
          docs/NUMERICAL_POLICY.md docs/GOVERNANCE_POLICY.md; do
