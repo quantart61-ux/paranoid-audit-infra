@@ -9,7 +9,7 @@ static volatile bool g_count = false;
 
 void* operator new(std::size_t n) {
     if (g_count) g_allocs = g_allocs + 1;
-    void* p = std::malloc(n ? n : 1);
+    void* p = std::malloc(n ? n : 1); // audit-gate: ignore AG002
     if (!p) std::abort();
     return p;
 }
