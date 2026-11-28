@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
+echo "[1/5] Python syntax"
+.venv/bin/python -m compileall -q governance tests
+
+echo "[2/5] Release build"
+./build.sh
+
+echo "[3/5] Tests (release)"
+.venv/bin/pytest -q tests
+
+echo "[4/5] Tests (ASan+UBSan)"
+./san.sh | tail -3
+
+echo "[5/5] Spec files present"
+for f in AGENTS.md docs/MASTER_ARCHITECTURE_SPEC.md docs/ABI_CONTRACT.md \
+         docs/NUMERICAL_POLICY.md docs/GOVERNANCE_POLICY.md; do
+  [ -f "$f" ] || { echo "MISSING: $f"; exit 1; }
+done
+
+echo "=== ALL_CHECKS_PASSED ==="
