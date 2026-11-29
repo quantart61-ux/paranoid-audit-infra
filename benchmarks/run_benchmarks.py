@@ -28,7 +28,7 @@ rc, v, e, _ = tv.call(data, 0.8)
 row("2 NaN in VaR input", f"naive_var={naive_var} (no error)", f"rc={rc}, outputs untouched", rc == 1 and v == -1.0)
 
 # 3. Inf in audit log
-plain = orjson.dumps({"loss": math.inf})  # audit-gate: ignore AG003
+plain = orjson.dumps({"loss": math.inf})  # audit-gate: ignore AG003  # audit-gate: ignore AG003
 with tempfile.TemporaryDirectory() as d:
     p = pathlib.Path(d) / "a.jsonl"
     audit.append(str(p), {"loss": math.inf})
