@@ -1,0 +1,42 @@
+# paranoid-audit-infra
+
+A small, verified workshop for writing numerically safe C++20/Python code with AI assistants.
+Every claim below is backed by a test you can run with one command.
+
+## Run everything
+
+    ./check.sh
+
+Builds the C++ core, runs the tests (release and ASan+UBSan), checks zero heap allocation
+in the hot loop, runs the `audit-gate` scanner on this repo, and runs the Fail->Pass benchmarks.
+
+## What is inside
+
+- `runtime_shield/`: C++20 kernels behind a flat `extern "C"` ABI: Welford variance, Neumaier sum,
+  VaR/ES (k = ceil(alpha*n), no interpolation). Non-finite input is rejected and never changes state.
+- `governance/`: 4-state circuit breaker (pure function), tamper-evident audit log (SHA-256 chain),
+  and an engine that wires them together and fails closed.
+- `harness/audit_gate.py`: regex scanner with 3 rules: `AG001` fast-math, `AG002` dynamic allocation
+  in C++, `AG003` raw `orjson.dumps`. Suppress with `audit-gate: ignore AGxxx`.
+- `benchmarks/`: four Fail->Pass scenarios.
+- `docs/`: the rules (ABI, numerical policy, governance).
+
+## Benchmarks (measured on the author's machine)
+
+| # | Scenario | Naive result | This repo |
+|---|---|---|---|
+| 1 | 1e100 + 1 - 1e100 | 0.0 | 1.0 (Neumaier) |
+| 2 | NaN in VaR input | returns 4.0, no error | rc=1, outputs untouched |
+| 3 | Inf in audit log | orjson writes `null` | logs "+Inf", hash chain valid |
+| 4 | Latency over budget | no reaction | NORMAL -> DEGRADED -> TRIPPED |
+
+Scenario 2's "naive" side is a plain sort written for this comparison, not anyone's real code.
+
+## Known limits
+
+- `audit-gate` is regex based, not a full parser: it can report false positives (it flagged its own source).
+- The audit hash chain detects partial edits only; someone who can write the file can recompute it.
+- No TSan or fuzzing yet. Not tested on other compilers or platforms.
+- The isolation scripts (`zone-a`/`zone-b`) live outside this repo. The local model (Qwen 3.5 9B)
+  was too slow and looped when used as an agent on an 8GB GPU.
+- Thresholds in the circuit breaker are the author's defaults, not calibrated.
