@@ -29,7 +29,7 @@ Last verified run: 87 tests passed (release and ASan+UBSan), 0 audit-gate findin
   VaR/ES (k = ceil(alpha*n), no interpolation). Non-finite input is rejected and never changes state.
 - `governance/`: 4-state circuit breaker (pure function), tamper-evident audit log (SHA-256 chain),
   and an engine that wires them together and fails closed.
-- `harness/audit_gate.py`: regex scanner with 3 rules: `AG001` fast-math, `AG002` dynamic allocation
+- `harness/audit_gate.py`: regex scanner with 5 rules (see below); includes `AG001` fast-math, `AG002` dynamic allocation
   in C++, `AG003` raw `orjson.dumps`. Suppress with `audit-gate: ignore AGxxx`.
 - `benchmarks/`: four Fail->Pass scenarios.
 - `docs/`: the rules (ABI, numerical policy, governance).
