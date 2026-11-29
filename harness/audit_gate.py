@@ -16,6 +16,11 @@ RE_SANITIZED = re.compile(r"(sanitize|isfinite|isnan|isinf)")
 RE_IGNORE = re.compile(r"audit-gate:\s*ignore\s+(AG\d+)")
 
 
+RE_SORT = re.compile(r"\bstd::(ranges::)?(sort|stable_sort|nth_element|partial_sort)\s*\(")
+RE_ALIGNAS = re.compile(r"\balignas\s*\(")
+RE_EXTERN_C = re.compile(r'extern\s+"C"')
+
+
 @dataclass(frozen=True)
 class Finding:
     rule: str
@@ -47,6 +52,19 @@ def _scan_text(path: pathlib.Path, text: str) -> List[Finding]:
             if RE_ALLOC.search(code):
                 out.append(Finding("AG002", "warning", str(path), n,
                                    "dynamic allocation (check it is not in a hot path)"))
+
+    if is_cpp:
+        code_lines = [_strip_cpp_comment(x) for x in lines]
+        has_finite_check = bool(RE_SANITIZED.search("\n".join(code_lines)))
+        for n, code in enumerate(code_lines, 1):
+            if RE_SORT.search(code) and not has_finite_check:
+                out.append(Finding("AG004", "error", str(path), n,
+                                   "sort/select without any isfinite check in file (NaN breaks ordering)"))
+        if RE_EXTERN_C.search("\n".join(code_lines)):
+            for n, code in enumerate(code_lines, 1):
+                if RE_ALIGNAS.search(code):
+                    out.append(Finding("AG005", "warning", str(path), n,
+                                       "alignas in a file exposing extern C (keep ABI structs naturally aligned)"))
 
     if is_py and RE_ORJSON.search(text) and not RE_SANITIZED.search(text):
         for n, raw in enumerate(lines, 1):

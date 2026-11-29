@@ -12,8 +12,8 @@ def rules(path):
                    for f in audit_gate._scan_text(p, p.read_text())})
 
 
-def test_bad_fixtures_trigger_all_three_rules():
-    assert rules(BAD) == ["AG001", "AG002", "AG003"]
+def test_bad_fixtures_trigger_all_five_rules():
+    assert rules(BAD) == ["AG001", "AG002", "AG003", "AG004", "AG005"]
 
 
 def test_good_fixtures_are_clean():
