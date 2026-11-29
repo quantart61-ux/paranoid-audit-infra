@@ -21,6 +21,9 @@ echo "[4b] Zero-allocation hot loop"
 echo "[4c] audit-gate on this repo"
 .venv/bin/python -m harness.audit_gate .
 
+echo "[4d] Fail->Pass benchmarks"
+./benchmarks/run_benchmarks.sh
+
 echo "[5/5] Spec files present"
 for f in AGENTS.md docs/MASTER_ARCHITECTURE_SPEC.md docs/ABI_CONTRACT.md \
          docs/NUMERICAL_POLICY.md docs/GOVERNANCE_POLICY.md; do
