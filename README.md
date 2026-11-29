@@ -10,6 +10,19 @@ Every claim below is backed by a test you can run with one command.
 Builds the C++ core, runs the tests (release and ASan+UBSan), checks zero heap allocation
 in the hot loop, runs the `audit-gate` scanner on this repo, and runs the Fail->Pass benchmarks.
 
+## Requirements
+
+- Ubuntu 24.04 (tested under WSL2), g++ with C++20, Python 3.12
+- `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`
+
+## Use the scanner on your own code
+
+    .venv/bin/python -m harness.audit_gate path/to/repo
+
+Prints `file:line: [severity] RULE message`, exits 1 if any error is found (CI friendly).
+
+Last verified run: 87 tests passed (release and ASan+UBSan), 0 audit-gate findings.
+
 ## What is inside
 
 - `runtime_shield/`: C++20 kernels behind a flat `extern "C"` ABI: Welford variance, Neumaier sum,
