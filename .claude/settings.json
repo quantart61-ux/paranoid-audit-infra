@@ -1,0 +1,81 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(git push *)",
+      "Bash(curl *)",
+      "Bash(wget *)",
+      "Read(~/vault_private/**)",
+      "Read(~/.vault_opencode/**)",
+      "Read(~/.ssh/**)",
+      "Read(~/.git-credentials)",
+      "Read(~/.local/share/opencode/**)",
+      "Read(~/tools/omniroute/home/**)",
+      "Read(//mnt/c/**)",
+      "Edit(/check.sh)",
+      "Edit(/build.sh)",
+      "Edit(/san.sh)",
+      "Edit(/alloc.sh)",
+      "Edit(/requirements.txt)",
+      "Edit(/AGENTS.md)",
+      "Edit(/CLAUDE.md)",
+      "Edit(/opencode.json)",
+      "Edit(/docs/MASTER_ARCHITECTURE_SPEC.md)",
+      "Edit(/infra/**)",
+      "Edit(/benchmarks/**)",
+      "Edit(/tests/fixtures/**)",
+      "Edit(/.claude/**)",
+      "Edit(/.git/**)",
+      "Edit(/.gitattributes)",
+      "Edit(/.venv/**)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "failIfUnavailable": true,
+    "filesystem": {
+      "denyRead": [
+        "~/vault_private",
+        "~/.vault_opencode",
+        "~/.ssh",
+        "~/.git-credentials",
+        "~/.local/share/opencode",
+        "~/tools/omniroute/home",
+        "/mnt/c"
+      ],
+      "denyWrite": [
+        "./check.sh",
+        "./build.sh",
+        "./san.sh",
+        "./alloc.sh",
+        "./requirements.txt",
+        "./AGENTS.md",
+        "./CLAUDE.md",
+        "./opencode.json",
+        "./docs/MASTER_ARCHITECTURE_SPEC.md",
+        "./infra",
+        "./benchmarks",
+        "./tests/fixtures",
+        "./.gitattributes",
+        "./.venv"
+      ]
+    }
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard_paths.py\"" }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/stop_check.sh\"", "timeout": 900 }
+        ]
+      }
+    ]
+  }
+}
