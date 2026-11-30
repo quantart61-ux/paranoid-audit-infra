@@ -29,7 +29,7 @@ Last verified run: 124 tests passed (release and ASan+UBSan), 0 audit-gate findi
   VaR/ES (k = ceil(alpha*n), no interpolation). Non-finite input is rejected and never changes state.
 - `governance/`: 4-state circuit breaker (pure function), tamper-evident audit log (SHA-256 chain),
   and an engine that wires them together and fails closed.
-- `harness/audit_gate.py`: regex scanner with 5 rules (see below); includes `AG001` fast-math, `AG002` dynamic allocation
+- `harness/audit_gate.py`: regex scanner with 6 rules (see below); includes `AG001` fast-math, `AG002` dynamic allocation
   in C++, `AG003` raw `orjson.dumps`. Suppress with `audit-gate: ignore AGxxx`.
 - `benchmarks/`: four Fail->Pass scenarios.
 - `docs/`: the rules (ABI, numerical policy, governance).
@@ -60,3 +60,16 @@ Scenario 2's "naive" side is a plain sort written for this comparison, not anyon
 - The isolation scripts are in `infra/launchers/` (install with `infra/install.sh`); they need bubblewrap and are only verified by the manual tests T1 to T6. The local model (Qwen 3.5 9B)
   was too slow and looped when used as an agent on an 8GB GPU.
 - Thresholds in the circuit breaker are the author's defaults, not calibrated.
+
+## Case studies
+
+Each one records a real problem found while building this repo, the evidence, the fix, and what is still unknown.
+
+1. `docs/case-studies/01-orjson-nan-to-null.md`: orjson turns NaN into null in the audit log
+2. `docs/case-studies/02-fuzzing-c-abi-state.md`: fuzzing the C ABI found two real bugs
+3. `docs/case-studies/03-network-namespace-loopback.md`: network isolation and loopback
+4. `docs/case-studies/04-audit-gate-scanner-bugs.md`: the scanner flagged itself and skipped files
+5. `docs/case-studies/05-python312-sum-compensates.md`: a baseline test that passed for the wrong reason
+6. `docs/case-studies/06-rounding-trap-0.07.md`: floating-point rounding in the VaR index
+7. `docs/case-studies/07-local-model-agent-loop.md`: a local model that answers but cannot work as an agent
+8. `docs/case-studies/08-zone-b-experiment-honesty.md`: what the Zone B experiment does and does not show
