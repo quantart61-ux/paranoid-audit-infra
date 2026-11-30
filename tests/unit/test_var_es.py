@@ -73,3 +73,10 @@ def test_property_vs_reference_and_es_ge_var(data, alpha):
     rv, re = reference(data, alpha)
     assert v == rv
     assert e == pytest.approx(re, rel=1e-9, abs=1e-6)
+
+
+def test_rounding_trap_alpha_007_of_100():
+    # 0.07 * 100 == 7.000000000000001 in binary floating point; a bare ceil would pick k=8
+    assert 0.07 * 100 > 7.0
+    rc, v, e, _ = call([float(x) for x in range(1, 101)], 0.07)
+    assert rc == 0 and v == 7.0
