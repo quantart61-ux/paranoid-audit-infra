@@ -18,6 +18,7 @@ RE_USING_STD = re.compile(r"\busing\s+namespace\s+std\s*;")
 RE_FINITE = re.compile(r"(sanitize|finite|isnan|isinf)")
 RE_ALIGNAS = re.compile(r"\balignas\s*\(")
 RE_EXTERN_C = re.compile(r'extern\s+"C"')
+RE_THROW = re.compile(r"\bthrow\b")
 RE_IGNORE = re.compile(r"audit-gate:\s*ignore\s+(AG\d+)")
 
 
@@ -152,6 +153,9 @@ def _scan_text(path: pathlib.Path, text: str) -> List[Finding]:
             if n <= len(code) and RE_ALLOC.search(code[n - 1]):
                 out.append(Finding("AG002", "warning", str(path), n,
                                    "dynamic allocation (check it is not in a hot path)"))
+            if n <= len(code) and RE_THROW.search(code[n - 1]):
+                out.append(Finding("AG006", "error", str(path), n,
+                                   "throw in code built with -fno-exceptions"))
 
     if is_cpp:
         joined = "\n".join(code)

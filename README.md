@@ -53,6 +53,7 @@ Scenario 2's "naive" side is a plain sort written for this comparison, not anyon
   - Placement `new` is reported as an allocation; `new (std::nothrow)` cannot be told apart by regex.
   - `AG004` only checks that the file mentions finite/sanitize somewhere, not that it runs before the sort.
   - Python files that fail to parse are skipped for `AG003`.
+  - `AG006` also reports the legacy `throw()` exception specification.
 - The audit hash chain detects partial edits only; someone who can write the file can recompute it.
 - No TSan or fuzzing yet. Not tested on other compilers or platforms.
 - The isolation scripts are in `infra/launchers/` (install with `infra/install.sh`); they need bubblewrap and are only verified by the manual tests T1 to T6. The local model (Qwen 3.5 9B)
