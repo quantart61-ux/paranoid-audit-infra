@@ -1,7 +1,7 @@
 from __future__ import annotations
-import argparse, json, pathlib, re, sys
+import argparse, ast, json, pathlib, re, sys
 from dataclasses import dataclass, asdict
-from typing import Iterable, List
+from typing import Iterable, List, Optional, Tuple
 
 SKIP_DIRS = {".venv", "build", ".git", "__pycache__", "fixtures", "node_modules"}
 CPP_EXT = {".cpp", ".hpp", ".h", ".cc", ".cxx"}
@@ -9,16 +9,16 @@ PY_EXT = {".py"}
 BUILD_NAMES = {"CMakeLists.txt", "Makefile"}
 BUILD_EXT = {".sh", ".cmake", ".mk"}
 
-RE_FASTMATH = re.compile(r"(-ffast-math|-Ofast|fastmath\s*=\s*True)")  # audit-gate: ignore AG001
-RE_ALLOC = re.compile(r"(\bnew\s+[A-Za-z_(]|\bmalloc\s*\(|\bcalloc\s*\(|\brealloc\s*\()")
-RE_ORJSON = re.compile(r"\borjson\.dumps\s*\(")
-RE_SANITIZED = re.compile(r"(sanitize|isfinite|isnan|isinf)")
-RE_IGNORE = re.compile(r"audit-gate:\s*ignore\s+(AG\d+)")
-
-
-RE_SORT = re.compile(r"\bstd::(ranges::)?(sort|stable_sort|nth_element|partial_sort)\s*\(")
+RE_FASTMATH = re.compile(r"(-ffast-math|-Ofast|-funsafe-math-optimizations|-ffinite-math-only|fastmath\s*=\s*True)")  # audit-gate: ignore AG001
+RE_PRAGMA_FAST = re.compile(r'#\s*pragma\s+GCC\s+optimize\s*\(\s*"[^"]*(Ofast|fast-math)')
+RE_ALLOC = re.compile(r"(\bnew\s+[A-Za-z_(]|::\s*operator\s+new\b|\bstd::make_(unique|shared)\b|\bmalloc\s*\(|\bcalloc\s*\(|\brealloc\s*\()")
+RE_SORT = re.compile(r"\bstd::(?:ranges::)?(?:sort|stable_sort|nth_element|partial_sort)\s*\(")
+RE_SORT_BARE = re.compile(r"(?<![\w.:>])(?:sort|stable_sort|nth_element|partial_sort)\s*\(")
+RE_USING_STD = re.compile(r"\busing\s+namespace\s+std\s*;")
+RE_FINITE = re.compile(r"(sanitize|finite|isnan|isinf)")
 RE_ALIGNAS = re.compile(r"\balignas\s*\(")
 RE_EXTERN_C = re.compile(r'extern\s+"C"')
+RE_IGNORE = re.compile(r"audit-gate:\s*ignore\s+(AG\d+)")
 
 
 @dataclass(frozen=True)
@@ -30,9 +30,100 @@ class Finding:
     message: str
 
 
-def _strip_cpp_comment(line: str) -> str:
-    i = line.find("//")
-    return line if i < 0 else line[:i]
+def _cpp_code_lines(text: str, blank_strings: bool = True) -> List[str]:
+    """Return one string per source line with comments (and optionally string contents) removed."""
+    out: List[str] = []
+    cur: List[str] = []
+    state = "code"
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if c == "\n":
+            out.append("".join(cur))
+            cur = []
+            if state in ("line", "str", "chr"):
+                state = "code"
+            i += 1
+            continue
+        if state == "code":
+            if c == "/" and nxt == "/":
+                state = "line"
+                i += 2
+                continue
+            if c == "/" and nxt == "*":
+                state = "block"
+                i += 2
+                continue
+            if c == '"':
+                state = "str"
+            elif c == "'":
+                state = "chr"
+            cur.append(c)
+        elif state == "block":
+            if c == "*" and nxt == "/":
+                state = "code"
+                i += 2
+                continue
+        elif state in ("str", "chr"):
+            if c == "\\" and nxt != "\n":
+                if not blank_strings:
+                    cur.append(c + nxt)
+                i += 2
+                continue
+            if (state == "str" and c == '"') or (state == "chr" and c == "'"):
+                state = "code"
+                cur.append(c)
+            elif not blank_strings:
+                cur.append(c)
+        i += 1
+    out.append("".join(cur))
+    return out
+
+
+def _orjson_info(text: str) -> Optional[Tuple[List[int], bool]]:
+    """Return (lines of orjson.dumps calls, file has a finite/sanitize step), or None if unparseable."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    mod_alias, fn_alias = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "orjson":
+                    mod_alias.add(a.asname or "orjson")
+        elif isinstance(node, ast.ImportFrom) and node.module == "orjson":
+            for a in node.names:
+                if a.name == "dumps":
+                    fn_alias.add(a.asname or "dumps")
+    calls: List[int] = []
+    sanitized = False
+    for node in ast.walk(tree):
+        name = None
+        if isinstance(node, ast.Name):
+            name = node.id
+        elif isinstance(node, ast.Attribute):
+            name = node.attr
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            name = node.name
+        if name and RE_FINITE.search(name):
+            sanitized = True
+        if isinstance(node, ast.Call):
+            f = node.func
+            via_module = (isinstance(f, ast.Attribute) and f.attr == "dumps"
+                          and isinstance(f.value, ast.Name) and f.value.id in mod_alias)
+            via_name = isinstance(f, ast.Name) and f.id in fn_alias
+            if via_module or via_name:
+                calls.append(node.lineno)
+    return sorted(set(calls)), sanitized
+
+
+def _ignored(lines: List[str], f: Finding) -> bool:
+    if f.line - 1 >= len(lines):
+        return False
+    m = RE_IGNORE.search(lines[f.line - 1])
+    return bool(m and m.group(1) == f.rule)
 
 
 def _scan_text(path: pathlib.Path, text: str) -> List[Finding]:
@@ -40,43 +131,48 @@ def _scan_text(path: pathlib.Path, text: str) -> List[Finding]:
     ext = path.suffix
     is_cpp = ext in CPP_EXT
     is_py = ext in PY_EXT
-    is_build = path.name in BUILD_NAMES or ext in BUILD_EXT or is_py
+    is_shell_like = path.name in BUILD_NAMES or ext in BUILD_EXT
     lines = text.splitlines()
+    code = _cpp_code_lines(text) if is_cpp else []
 
     for n, raw in enumerate(lines, 1):
-        if is_build and RE_FASTMATH.search(raw) and not raw.lstrip().startswith("#"):
+        if is_shell_like:
+            scan_line = re.sub(r"(^|\s)#.*$", "", raw)
+        elif is_py and not raw.lstrip().startswith("#"):
+            scan_line = raw
+        else:
+            scan_line = ""
+        if RE_FASTMATH.search(scan_line):
             out.append(Finding("AG001", "error", str(path), n,
                                "fast-math disables NaN/Inf detection"))
         if is_cpp:
-            code = _strip_cpp_comment(raw)
-            if RE_ALLOC.search(code):
+            if RE_PRAGMA_FAST.search(raw) and not raw.lstrip().startswith("//"):
+                out.append(Finding("AG001", "error", str(path), n,
+                                   "pragma enables fast-math"))
+            if n <= len(code) and RE_ALLOC.search(code[n - 1]):
                 out.append(Finding("AG002", "warning", str(path), n,
                                    "dynamic allocation (check it is not in a hot path)"))
 
     if is_cpp:
-        code_lines = [_strip_cpp_comment(x) for x in lines]
-        has_finite_check = bool(RE_SANITIZED.search("\n".join(code_lines)))
-        for n, code in enumerate(code_lines, 1):
-            if RE_SORT.search(code) and not has_finite_check:
+        joined = "\n".join(code)
+        has_check = bool(RE_FINITE.search(joined))
+        bare_ok = bool(RE_USING_STD.search(joined))
+        exposes_c = bool(RE_EXTERN_C.search("\n".join(_cpp_code_lines(text, blank_strings=False))))
+        for n, c in enumerate(code[:len(lines)], 1):
+            if not has_check and (RE_SORT.search(c) or (bare_ok and RE_SORT_BARE.search(c))):
                 out.append(Finding("AG004", "error", str(path), n,
                                    "sort/select without any isfinite check in file (NaN breaks ordering)"))
-        if RE_EXTERN_C.search("\n".join(code_lines)):
-            for n, code in enumerate(code_lines, 1):
-                if RE_ALIGNAS.search(code):
-                    out.append(Finding("AG005", "warning", str(path), n,
-                                       "alignas in a file exposing extern C (keep ABI structs naturally aligned)"))
+            if exposes_c and RE_ALIGNAS.search(c):
+                out.append(Finding("AG005", "warning", str(path), n,
+                                   "alignas in a file exposing extern C (keep ABI structs naturally aligned)"))
 
-    if is_py and RE_ORJSON.search(text) and not RE_SANITIZED.search(text):
-        for n, raw in enumerate(lines, 1):
-            if RE_ORJSON.search(raw):
+    if is_py:
+        info = _orjson_info(text)
+        if info and not info[1]:
+            for n in info[0]:
                 out.append(Finding("AG003", "error", str(path), n,
                                    "orjson.dumps turns NaN/Inf into null; sanitize floats first"))
     return [f for f in out if not _ignored(lines, f)]
-
-
-def _ignored(lines, f) -> bool:
-    m = RE_IGNORE.search(lines[f.line - 1])
-    return bool(m and m.group(1) == f.rule)
 
 
 def iter_files(root: pathlib.Path) -> Iterable[pathlib.Path]:
