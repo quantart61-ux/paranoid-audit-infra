@@ -47,9 +47,14 @@ Scenario 2's "naive" side is a plain sort written for this comparison, not anyon
 
 ## Known limits
 
-- `audit-gate` is regex based, not a full parser: it can report false positives (it flagged its own source).
+- Known limits of audit-gate (regex plus Python `ast`, not a full C++ parser; each is covered by `tests/fixtures/edge`):
+  - A flag named inside a Python string (e.g. `"-ffast-math"` in a message) is reported (false positive).
+  - `alignas` is reported in any file that contains `extern "C"`, even for internal structs.
+  - Placement `new` is reported as an allocation; `new (std::nothrow)` cannot be told apart by regex.
+  - `AG004` only checks that the file mentions finite/sanitize somewhere, not that it runs before the sort.
+  - Python files that fail to parse are skipped for `AG003`.
 - The audit hash chain detects partial edits only; someone who can write the file can recompute it.
 - No TSan or fuzzing yet. Not tested on other compilers or platforms.
-- The isolation scripts (`zone-a`/`zone-b`) live outside this repo. The local model (Qwen 3.5 9B)
+- The isolation scripts are in `infra/launchers/` (install with `infra/install.sh`); they need bubblewrap and are only verified by the manual tests T1 to T6. The local model (Qwen 3.5 9B)
   was too slow and looped when used as an agent on an 8GB GPU.
 - Thresholds in the circuit breaker are the author's defaults, not calibrated.

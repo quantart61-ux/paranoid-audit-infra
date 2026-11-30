@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+T="$HOME/tools/omniroute"
+exec bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --unshare-pid --die-with-parent \
+  --tmpfs /mnt/c --tmpfs "$HOME/vault_private" --tmpfs "$HOME/.vault_opencode" --tmpfs "$HOME/.ssh" \
+  --tmpfs "$HOME/.local/share/opencode" --tmpfs "$HOME/.config/opencode" --tmpfs "$HOME/projects" \
+  --bind "$T" "$T" \
+  --setenv HOME "$T/home" --setenv PATH "$HOME/.local/node/bin:/usr/bin:/bin" \
+  --setenv OMNIROUTE_SERVER_HOST 127.0.0.1 --setenv REQUIRE_API_KEY true --setenv INITIAL_PASSWORD "" \
+  --chdir "$T" \
+  "$T/node_modules/.bin/omniroute" "$@"

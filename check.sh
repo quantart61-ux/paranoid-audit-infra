@@ -24,6 +24,10 @@ echo "[4c] audit-gate on this repo"
 echo "[4d] Fail->Pass benchmarks"
 ./benchmarks/run_benchmarks.sh
 
+echo "[4e] launcher syntax"
+for f in infra/launchers/*; do bash -n "$f"; done
+bash -n infra/install.sh
+
 echo "[5/5] Spec files present"
 for f in AGENTS.md docs/MASTER_ARCHITECTURE_SPEC.md docs/ABI_CONTRACT.md \
          docs/NUMERICAL_POLICY.md docs/GOVERNANCE_POLICY.md; do

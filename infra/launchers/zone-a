@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+VAULT="$HOME/vault_private"; V="$HOME/.vault_opencode"
+RUN="$V/run"; SOCK="$RUN/ollama.sock"; rm -f "$SOCK"
+curl -fsS -m 3 http://127.0.0.1:11434/api/tags >/dev/null || { echo "Ollama (Windows) chua chay"; exit 1; }
+socat UNIX-LISTEN:"$SOCK",mode=600,fork TCP:127.0.0.1:11434 &
+BR=$!; trap 'kill $BR 2>/dev/null || true; rm -f "$SOCK"' EXIT
+if [ $# -eq 0 ]; then set -- opencode; fi
+bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
+  --unshare-net --unshare-pid --die-with-parent \
+  --tmpfs /mnt/c --tmpfs "$HOME/.ssh" \
+  --bind "$VAULT" "$VAULT" --bind "$RUN" "$RUN" \
+  --bind "$V/config" "$HOME/.config/opencode" \
+  --bind "$V/data"   "$HOME/.local/share/opencode" \
+  --bind "$V/state"  "$HOME/.local/state/opencode" \
+  --bind "$V/cache"  "$HOME/.cache/opencode" \
+  --bind "$V/dotopencode" "$HOME/.opencode" \
+  --ro-bind "$HOME/.opencode/bin" "$HOME/.opencode/bin" \
+  --chdir "$VAULT" \
+  bash -c 'socat TCP-LISTEN:11434,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:"$1" & sleep 0.3; shift; exec "$@"' _ "$SOCK" "$@"

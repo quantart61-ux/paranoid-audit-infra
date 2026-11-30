@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+PROJ="$HOME/projects/paranoid-audit-infra"
+if [ $# -eq 0 ]; then set -- opencode; fi
+exec bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
+  --unshare-pid --die-with-parent \
+  --tmpfs /mnt/c --tmpfs "$HOME/vault_private" --tmpfs "$HOME/.vault_opencode" --tmpfs "$HOME/.ssh" \
+  --bind "$PROJ" "$PROJ" \
+  --bind "$HOME/.config/opencode" "$HOME/.config/opencode" \
+  --bind "$HOME/.local/share/opencode" "$HOME/.local/share/opencode" \
+  --bind "$HOME/.local/state/opencode" "$HOME/.local/state/opencode" \
+  --bind "$HOME/.cache/opencode" "$HOME/.cache/opencode" \
+  --bind "$HOME/.opencode" "$HOME/.opencode" \
+  --chdir "$PROJ" \
+  "$@"
