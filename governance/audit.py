@@ -77,7 +77,7 @@ def append(path: str, event: dict) -> dict:
             os.close(fd)
 
 
-def verify_chain(path: str):
+def verify_chain(path: str, expect_head: str | None = None):
     """Return (ok, message). Detects edits, deletions and reordering."""
     prev = GENESIS
     expected_seq = 0
@@ -98,4 +98,42 @@ def verify_chain(path: str):
                 return False, f"line {n}: entry_hash mismatch"
             prev = h
             expected_seq += 1
+    if expect_head is not None and prev != expect_head:
+        return False, "head mismatch (tail truncated or log replaced)"
     return True, f"ok, {expected_seq} entries"
+
+
+def head(path: str):
+    """Return (last_seq_id, last_entry_hash); (-1, GENESIS) for an empty log."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        return _read_tail(fd)
+    finally:
+        os.close(fd)
+
+
+def main(argv=None) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(prog="python -m governance.audit")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    v = sub.add_parser("verify")
+    v.add_argument("path")
+    v.add_argument("--expect-head")
+    h = sub.add_parser("head")
+    h.add_argument("path")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "head":
+            seq, hh = head(a.path)
+            print(f"{seq} {hh}")
+            return 0
+        ok, msg = verify_chain(a.path, a.expect_head)
+    except OSError as e:
+        print(f"error: {e}")
+        return 2
+    print(msg)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
