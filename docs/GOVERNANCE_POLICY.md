@@ -7,3 +7,4 @@
    Fields: seq_id, monotonic_ns, wall_utc, event, prev_hash, entry_hash (SHA-256 chain).
    NaN/Inf encoded as strings because orjson writes null. Write failure raises AuditWriteError -> caller must feed AUDIT_WRITE_FAILED to the breaker.
    verify_chain detects edit, deletion, reorder. It cannot detect a full recompute by someone with write access.
+   Anchoring: `python -m governance.audit head FILE` prints the last seq and hash; store it outside the log and check with `verify FILE --expect-head HASH`. This detects tail truncation, which a bare chain cannot.

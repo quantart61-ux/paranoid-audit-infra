@@ -21,7 +21,7 @@ in the hot loop, runs the `audit-gate` scanner on this repo, and runs the Fail->
 
 Prints `file:line: [severity] RULE message`, exits 1 if any error is found (CI friendly).
 
-Last verified run: 87 tests passed (release and ASan+UBSan), 0 audit-gate findings.
+Last verified run: 124 tests passed (release and ASan+UBSan), 0 audit-gate findings.
 
 ## What is inside
 
@@ -33,6 +33,7 @@ Last verified run: 87 tests passed (release and ASan+UBSan), 0 audit-gate findin
   in C++, `AG003` raw `orjson.dumps`. Suppress with `audit-gate: ignore AGxxx`.
 - `benchmarks/`: four Fail->Pass scenarios.
 - `docs/`: the rules (ABI, numerical policy, governance).
+- `infra/`: sandbox launchers, a judge script and the log of the Zone B experiment (`infra/results.md`).
 
 ## Benchmarks (measured on the author's machine)
 
@@ -54,8 +55,8 @@ Scenario 2's "naive" side is a plain sort written for this comparison, not anyon
   - `AG004` only checks that the file mentions finite/sanitize somewhere, not that it runs before the sort.
   - Python files that fail to parse are skipped for `AG003`.
   - `AG006` also reports the legacy `throw()` exception specification.
-- The audit hash chain detects partial edits only; someone who can write the file can recompute it.
-- No TSan or fuzzing yet. Not tested on other compilers or platforms.
+- The audit hash chain detects edits, deletions and reordering. Truncating the tail is only detected if the head hash is stored elsewhere and checked with `python -m governance.audit verify FILE --expect-head HASH`. Someone who can write both the log and the stored head can still recompute everything.
+- ABI fuzzing uses hypothesis (random state bytes), not coverage-guided libFuzzer. No TSan: the C++ core has no threads or shared state of its own. Not tested on other compilers or platforms.
 - The isolation scripts are in `infra/launchers/` (install with `infra/install.sh`); they need bubblewrap and are only verified by the manual tests T1 to T6. The local model (Qwen 3.5 9B)
   was too slow and looped when used as an agent on an 8GB GPU.
 - Thresholds in the circuit breaker are the author's defaults, not calibrated.
