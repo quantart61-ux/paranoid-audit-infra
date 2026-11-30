@@ -6,6 +6,9 @@ int32_t check_state(const WelfordState* s) noexcept {
     if (s == nullptr) return WELFORD_ERR_INVALID_ARGUMENT;
     if (s->struct_size != sizeof(WelfordState) || s->abi_version != WELFORD_ABI_VERSION)
         return WELFORD_ERR_ABI_VERSION_MISMATCH;
+    // a state that can never be produced by this API must not be trusted
+    if (!std::isfinite(s->mean) || !std::isfinite(s->m2) || s->m2 < 0.0)
+        return WELFORD_ERR_INVARIANT_BREACH;
     return WELFORD_OK;
 }
 }  // namespace
@@ -27,6 +30,7 @@ int32_t welford_update(WelfordState* s, double x) noexcept {
     int32_t rc = check_state(s);
     if (rc != WELFORD_OK) return rc;
     if (!std::isfinite(x)) return WELFORD_ERR_NON_FINITE_INPUT;
+    if (s->count == UINT64_MAX) return WELFORD_ERR_INVARIANT_BREACH;  // counter saturated
     const uint64_t n = s->count + 1;
     const double delta = x - s->mean;
     const double new_mean = s->mean + delta / static_cast<double>(n);
