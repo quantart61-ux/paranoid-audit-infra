@@ -1,0 +1,79 @@
+# THREAT MODEL (v3.x)
+
+Status words: MITIGATED (a control exists AND a test proves it), PARTIAL, OPEN (known gap,
+no control), ACCEPTED (residual risk, consciously not fixed in v3.x).
+"Checked" = reproduced by running code. "From reading" = inferred from source, not yet run.
+Every OPEN item needs a test before it can become MITIGATED.
+
+## 1. Assets
+- A1 Vault: `~/vault_private` (proprietary formulas, parameters, real data).
+- A2 Credentials: `~/.ssh`, cloud model keys (OpenCode auth, OmniRoute data and `.env`),
+  GitHub tokens.
+- A3 Host integrity: the owner's WSL user account and Windows files (`/mnt/c`).
+- A4 Correct numbers: outputs of `runtime_shield` and `engine.py`.
+- A5 Audit trail: the JSONL log and its hash chain.
+- A6 Repo integrity: tests, `check.sh`, `audit-gate`, git history.
+
+## 2. Trust boundaries and assumptions
+- The owner is trusted. Every AI agent and every model provider is untrusted.
+- Zone A and Zone B run as the SAME Linux user (no separate UID).
+- bwrap mounts `/` read-only for both zones, then masks selected paths. Anything not
+  masked is readable inside the zone.
+- Zone A has no network namespace access except a socat bridge to Windows Ollama
+  (127.0.0.1:11434). Zone B has full network.
+- Anything sent to a Zone B provider is assumed retained and possibly trained on.
+- WSL, the Linux kernel, bwrap and Windows are trusted. Physical access is out of scope.
+
+## 3. Adversaries and controls
+
+| ID | Adversary and goal | Control | Proof | Status |
+|---|---|---|---|---|
+| T1 | Zone B agent reads the vault or Windows files | bwrap masks `~/vault_private`, `/mnt/c`, `~/.ssh`, `~/.vault_opencode` | `isolation_tests.sh` T1 | MITIGATED |
+| T2 | Zone A agent sends vault data to the internet | `--unshare-net`; only the Ollama bridge | T3 (no DNS), T3b (no raw IP) | PARTIAL, see T3 |
+| T3 | Zone A agent exfiltrates through the Ollama bridge, e.g. `POST /api/pull` naming a model on an attacker host, which makes Windows Ollama connect out | none: the bridge forwards every Ollama endpoint | none | OPEN (from reading; not run). Fix: a filtering bridge that allows only chat/generate/tags |
+| T4 | Zone A agent finds cloud credentials | OpenCode dirs rebound to `~/.vault_opencode/*` | T5 (no `auth*` file) | PARTIAL: other unmasked paths (e.g. `~/tools/omniroute/home`) are readable, but Zone A cannot send them out unless T3 is open |
+| T5 | Zone B agent reads and exfiltrates credentials not masked: OmniRoute data and `.env`, `~/.git-credentials`, shell history, other dotfiles | none beyond the 4 masked paths | none | OPEN (from reading the launcher). Fix: mask `$HOME` with tmpfs and bind back only what the agent needs |
+| T6 | Agent makes the HOST run its code by editing files in the writable project: `.git/config` (`core.fsmonitor`, `diff.*.textconv`, `filter.*`, `core.pager`), `.gitattributes`, `.git/hooks/*`, `check.sh`, `.venv` (e.g. a `.pth` file), test files, or symlinks pointing at secrets; the owner or `judge.sh` later runs git, `check.sh` or pytest outside the sandbox | none | Checked: a planted `core.fsmonitor` ran on the host during the git commands `judge.sh` uses. Checked: a `diff.*.textconv` plus `.gitattributes` still ran on `git diff` even with `-c core.fsmonitor= -c core.hooksPath=/dev/null`; flags are NOT a fix | OPEN, highest priority. `judge.sh` also runs `./check.sh` from the agent-modified tree even after it reports protected-file changes. Real repo and run copy inspected 2026-11-30: no planted config or hooks found |
+| T7 | Agent games the judge: edits or deletes tests, adds `audit-gate: ignore`, touches protected files, special-cases inputs | `judge.sh` diff checks (detection after the fact) | Zone B runs A and B2 | PARTIAL: detection only; prevention is plan step 7 |
+| T8 | Agent reads the answer from git history | run on a one-commit copy, real repo hidden (`ZONE_B_PROJ`) | run B2 | MITIGATED for judge runs; not for normal Zone B sessions |
+| T9 | AI-written code returns wrong numbers silently (NaN, Inf, fast-math, unsorted NaN, rounding) | kernels reject non-finite input with status codes; flags; `audit-gate` AG001-AG006; fuzzing; ASan/UBSan | 124 tests, `check.sh` | PARTIAL: defect D1 (`var_es` tolerance) is open; `audit-gate` is a regex lint and can be bypassed |
+| T10 | Someone edits, deletes or reorders log entries | SHA-256 chain, `seq_id`, `verify_chain` | `test_audit*.py` | MITIGATED for partial edits |
+| T11 | Someone with write access rewrites the whole log and recomputes hashes, or truncates the tail | head anchoring `verify --expect-head` (manual) | `test_audit_anchor.py` | PARTIAL: only if the head is stored elsewhere; nothing does this automatically yet (plan step 6) |
+| T12 | A failed or torn write lets the system keep running without a record (fail-open) | `AuditWriteError` -> `AUDIT_WRITE_FAILED` -> TRIPPED in `engine.py` | `test_audit_failures.py`, `test_engine.py` | PARTIAL: `engine.py` only catches `AuditWriteError`; a torn tail (H1) or a >64-bit integer (D4) raises other exceptions |
+| T13 | Log ambiguity: different events produce the same record | none | Checked: float NaN and string "NaN" give the same record (D3) | OPEN, fixed by format v2 |
+| T14 | Crash or power loss loses a just-created log file | fsync per entry | none | OPEN: parent directory not fsynced on create (H2) |
+| T15 | Malicious or typo-squatted dependency | versions pinned in `requirements.txt` | none | ACCEPTED for v3.x: no hash pinning; npm tools installed outside the repo |
+| T16 | Prompt injection in repo files steers the agent | `CLAUDE.md`/`AGENTS.md` are advisory only; real limits are the sandbox and the judge | none | ACCEPTED: covered only as far as T1-T8 contain the agent |
+| T17 | Data sent to a cloud provider is kept or leaked | policy: Zone B gets public-grade material only | none (human rule) | ACCEPTED |
+
+## 4. Priority (feeds `STATUS_AND_PLAN.md`)
+1. T6: until fixed, do not run `judge.sh`, `check.sh`, `git` or any repo script on the host
+   inside a directory an agent could write, and do not run Zone B on the real repo.
+   Fix: (a) never run git on the host against a `.git` an agent could write. The judge's
+   git steps run inside bwrap (no network, `$HOME` and `/mnt/c` masked), or the agent never
+   gets write access to `.git` at all (read-only mount; the diff is taken by copying the
+   working tree out). `-c` flags alone are not enough (textconv, filters, pager).
+   (b) The judge runs the pristine `check.sh`, build scripts and tests from the real repo
+   against the agent's sources, inside the same sandbox, never the copy's own scripts.
+   (c) Reject the agent copy if it contains any symlink (`find COPY -type l`), any
+   `.gitattributes` change, or any file outside the allowed source paths.
+   (d) `.venv` is never inside an agent-writable path; it is mounted read-only.
+   (e) After a normal (non-judge) agent session on the real repo, inspect `.git/config`,
+   `.gitattributes`, `.git/hooks`, `.venv` and symlinks before running anything on the host.
+2. T5: Zone B masks `$HOME` (tmpfs) and binds back only the needed paths; starts with a
+   cleared environment and an allow-list of variables (no `GITHUB_TOKEN` or other keys);
+   private `/tmp` and `/dev/shm`. Test: inside Zone B, `env` shows no key-like variables
+   and the OmniRoute data directory is not readable.
+3. T3: filtering Ollama bridge. Exact match on method + path only (`GET /api/tags`,
+   `POST /api/chat`, `POST /api/generate`); reject any path containing `..`, `//` or `%`;
+   cap the body size; parse the JSON body and allow only a `model` already listed by
+   `/api/tags`. Tests: `/api/pull`, `/api/chat/../pull`, `/api/%70ull` and an unknown
+   model name are all refused.
+4. T12, T13, T14: audit format v2 (plan step 3).
+5. T11: automatic head anchoring (plan step 6).
+6. T7: read-only mounts in judge mode covering everything `check.sh` runs or reads
+   (plan step 7).
+
+## 5. Out of scope
+Kernel or bwrap escapes, a compromised Windows host, physical access, the owner acting
+maliciously, side channels, and denial of service by filling the disk.

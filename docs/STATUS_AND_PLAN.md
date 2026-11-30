@@ -1,0 +1,141 @@
+# STATUS AND PLAN (v3.x)
+
+Source of truth for what exists, what is broken, and the agreed order of work.
+Rule: every "done" line below is backed by a command in this repo. Anything not
+verified is marked so. Update this file in the same commit that changes the status.
+
+## 1. Verified state (as of commit 365d289 + CLAUDE.md)
+
+| Area | State | Evidence |
+|---|---|---|
+| C++ kernels (`welford`, `neumaier`, `var_es`) | Done; flat `extern "C"`, `noexcept`, status codes 0/1/2/4/5 | `./check.sh` |
+| Tests | 124 passing in release and ASan+UBSan | `./check.sh` |
+| Zero-allocation check | Done | `alloc.sh` (run by `check.sh`) |
+| ABI fuzzing | 14 tests; found and fixed 2 real bugs | `tests/unit/test_fuzz_abi.py`, case study 2 |
+| Breaker (4 states, injected clock) | Done as a library | `tests/unit/test_breaker.py` |
+| Audit log (JSONL, SHA-256 chain, flock, O_APPEND, fsync) | Done as a library; 3 known defects (section 2) | `tests/unit/test_audit*.py` |
+| Head anchoring + CLI | `python -m governance.audit head FILE`, `... verify FILE --expect-head HASH` | `tests/unit/test_audit_anchor.py` |
+| `engine.py` (var_es + breaker + audit, fail-closed) | Done as a library; NOT called by any real path | `tests/unit/test_engine.py` |
+| `audit-gate` | 6 rules AG001-AG006; regex + Python `ast` | `tests/unit/test_audit_gate*.py` |
+| Benchmarks | 4 Fail->Pass scenarios | `benchmarks/run_benchmarks.sh` |
+| Isolation (Zone A/B, bwrap) | 5 tests pass: T1, T3, T3b, T4, T5 | `infra/isolation_tests.sh` |
+| Zone B judge | Run A (AG006) PASS; run B2 (history-free copy) PASS, 1 run each | `infra/results.md` |
+| Case studies | 8 | `docs/case-studies/` |
+| Docs | `MASTER_ARCHITECTURE_SPEC.md`, `ABI_CONTRACT.md`, `NUMERICAL_POLICY.md`, `GOVERNANCE_POLICY.md` | `docs/` |
+
+Not true, despite earlier planning notes: there is no `THREAT_MODEL.md` yet; there are not
+6 isolation tests; `.venv` has no cython/pyyaml; Zone A is not usable as an agent.
+
+## 2. Known defects and open hypotheses
+
+| ID | Item | Status |
+|---|---|---|
+| D1 | `var_es` k tolerance `1e-9*n` grows with n. n=1e6, alpha=0.9500000005 returns k=950000; spec `ceil` gives 950001 | Measured |
+| D2 | `audit.append` re-reads the whole file per call; 2000->4000 appends took >10x the 500->1000 step | Measured |
+| D3 | `sanitize` maps float NaN and the string "NaN" to the same record | Measured |
+| D4 | `append` only catches `OSError`; an event with an integer above 64 bits makes `orjson.dumps` raise `TypeError`, which escapes as a raw exception, not `AuditWriteError` | orjson behaviour checked; `append` itself not run |
+| H1 | A torn last line makes `_read_tail` raise `orjson.JSONDecodeError`, which is not `AuditWriteError`, so the breaker may never see `AUDIT_WRITE_FAILED` | Hypothesis from reading code; needs a test |
+| H2 | New log file is created without fsync of the parent directory | From reading code |
+| G1 | Breaker and audit are not wired into any real path | Verified by grep |
+| G2 | Agents in Zone B can write protected paths; the judge only detects afterwards | Verified from launcher |
+| G3 | Host runs agent-written code: a planted `core.fsmonitor` in `.git/config` ran on the host during the git commands `judge.sh` uses; `judge.sh` also runs the copy's own `check.sh` | Checked (THREAT_MODEL T6) |
+| G4 | Zone B can read unmasked credentials (OmniRoute data and `.env`, other dotfiles) | From reading the launcher (T5) |
+| G5 | Zone A bridge forwards every Ollama endpoint, including `/api/pull` (possible exfiltration) | From reading; not run (T3) |
+
+## 3. Agreed order of work (Tier 1, this repo)
+
+Each step: test first (must fail), smallest fix, mutation check, `./check.sh` green, update
+this file. One step per commit or small group of commits.
+
+1. `docs/THREAT_MODEL.md` (done) and its priority list, which comes FIRST:
+   G3 (judge and git run agent code on the host), then G4 (mask `$HOME` in Zone B), then
+   G5 (filtering Ollama bridge). No Zone B run on the real repo until G3 is fixed.
+2. Test for H1 (torn last line, also a line cut inside a multi-byte UTF-8 character).
+3. Audit log format v2, in ONE format change:
+   - Field `"v": 2` in every record.
+   - Genesis: the first record's `prev_hash` is exactly 64 ASCII `'0'` characters.
+   - Byte hash: `body_bytes` = `orjson.dumps(record_without_entry_hash, OPT_SORT_KEYS)`;
+     `entry_hash = sha256(prev_hash_ascii || body_bytes)`; line written as
+     `body_bytes[:-1] + b',"entry_hash":"' + hex + b'"}' + b"\n"`.
+   - Line framing (identical in every language): a line must end with exactly one byte
+     0x0A; no 0x0A at end of file = torn line; any 0x0D byte = reject. Strip that one 0x0A,
+     then match the suffix `,"entry_hash":"([0-9a-f]{64})"}` anchored at the absolute end
+     (Python `\Z`, never `$`, which also matches before a newline; JavaScript `$` without
+     the `m` flag). No re-serialization.
+   - Verification: rebuild `body_bytes = line[:match.start()] + b"}"`, check
+     `sha256(prev || body_bytes) == suffix hash`, then parse `body_bytes` (not the line) and
+     require that it has no `entry_hash` key. Parsers keep the last duplicate key (checked:
+     orjson does), so checking the parsed line would let a crafted duplicate pass.
+     The Python verifier parses `body_bytes` with stdlib
+     `json.loads(..., object_pairs_hook=reject_duplicate_keys, parse_constant=reject)`,
+     which rejects duplicate keys and bare `NaN`/`Infinity` at any depth and keeps big
+     integers exact (checked). Do not use `orjson.loads` here: it silently turns integers
+     above 64 bits into floats (checked). Tier 2 must reject duplicate keys too, or record
+     it as an open residual in THREAT_MODEL.md.
+   - Verifier type checks: the parsed body must be a `dict`; the `$`-key rule is applied
+     recursively to every dict inside dicts and lists.
+   - Integers: the writer rejects any integer outside the signed 64-bit range
+     [-2^63, 2^63-1] (same as PostgreSQL BIGINT). Verifiers reject such lines too.
+     Verifiers must read integers exactly: Python `int`; TypeScript must not use plain
+     `JSON.parse` numbers (they lose precision above 2^53-1 = 9,007,199,254,740,991;
+     `monotonic_ns` passes that after about 104 days of uptime, checked by arithmetic).
+     Tier 2 uses BigInt via a lossless parse; which method is decided and tested in Tier 2.
+   - Non-finite floats encoded as `{"$nf": "NaN" | "+Inf" | "-Inf"}`. Writer: any key
+     starting with `$`, at any depth (nested dicts, and dicts inside lists or tuples), is
+     rejected (fail-closed).
+   - Writer input errors (a `$` key, an integer outside the 64-bit range, which makes
+     `orjson.dumps` raise `TypeError` (checked), or any other serialization error) are
+     raised as `AuditWriteError` before anything is written. No raw `TypeError` or
+     `JSONEncodeError` may escape `append`. `orjson` stays pinned in `requirements.txt`. Verifier: reject any object with a `$` key except exactly the one-key
+     `{"$nf": ...}` form with one of those three values.
+   - Torn or undecodable tail (JSON or UTF-8): raise `AuditWriteError`; the caller moves the
+     breaker to TRIPPED with `AUDIT_WRITE_FAILED` in memory and does NOT try to log that
+     transition to the broken file. Never auto-truncate or repair the log; a human inspects.
+   - fsync the parent directory when the file is created (H2).
+   - Tail read (D2): if file size > 0 and the last byte is not 0x0A, raise
+     `AuditWriteError` first. Otherwise read backwards in chunks, growing the chunk when a
+     record is longer than the buffer. Test: torn tail is never skipped; cost does not grow
+     with file length.
+   - Update `verify_chain`, CLI and `GOVERNANCE_POLICY.md` in the same change.
+4. Fix D1 with a tolerance based on the real rounding error (a few ulps of `alpha*n`) and a
+   large-n test.
+5. Golden fixtures `tests/fixtures/audit_v2/*.jsonl` generated by the new `audit.py`:
+   `-0.0`, `1e308`, `5e-324`; float NaN and the string "NaN" in the same file (both valid,
+   must produce different records: `{"$nf":"NaN"}` vs `"NaN"`); a separate negative case
+   where an event uses a `$` key (rejected at write time; the fixture is a hand-made line
+   the verifier must reject); `TRIPPED -> HUMAN_ACK -> NORMAL`; a 1-byte edit; a torn last
+   line; a CRLF line; a duplicate `entry_hash` key inside the body; a duplicate ordinary
+   key nested two levels deep; a valid record whose `monotonic_ns` is above 2^53
+   (expected ACCEPT, value preserved exactly); a hand-made line with an integer above
+   2^63-1 (expected REJECT; the writer cannot produce it). Every fixture file states its
+   expected verifier result (ACCEPT, or REJECT with the reason) in a manifest.
+   These are the cross-language contract for Tier 2.
+6. Wire one real path through `engine.py` (G1). Exact path to be decided in
+   THREAT_MODEL.md; it must be something that runs on every use, not a demo.
+7. Prevention for G2: in untrusted-agent / judge mode only (an explicit launcher flag,
+   e.g. the existing `ZONE_B_PROJ` run copy), mount read-only everything `check.sh` runs
+   or reads: `check.sh`, `build.sh`, `san.sh`, `alloc.sh`, `tests/`, `harness/`,
+   `benchmarks/`, `infra/`, `governance/`, `requirements.txt`, `AGENTS.md`,
+   `opencode.json`, `CLAUDE.md`, `.claude/`, `.git/`. A task that must change one of these
+   (e.g. adding an audit-gate rule in `harness/`) names it explicitly when launched, and
+   the judge still uses the pristine copy from the real repo (THREAT_MODEL T6). A test
+   proves writes to the other paths fail. The owner's normal editing session is not
+   affected.
+
+## 4. Tier 2 (`audit-control-plane`, TypeScript) - starts only after step 5
+
+Order: `packages/domain` (HashChainVerifier, BreakerStateMachine, NonFinite value object),
+tested with Vitest directly on the step 5 golden fixtures -> `packages/application`
+-> `apps/api` -> `apps/worker`, `apps/web`, Docker.
+Contract rules:
+- Ingest accepts raw `application/x-ndjson`; store each line as `raw_line` bytes. Never
+  verify from parsed-and-re-serialized JSON.
+- Tier 2 is a ledger for recovery approvals. Approving there does NOT unlock the Tier 1
+  breaker; `HUMAN_ACK` is applied manually on Tier 1. The UI must say so.
+
+## 5. Out of scope for v3.x (do not add without the owner's explicit request)
+Shared-memory IPC (`shm_open`, HugePages, `mlock`), SPSC ring buffers, `alignas(128)`,
+Dual-Lane EventBus, OrderLifecycleFSM, state reconciler, compiled-AI rule engine, binary
+shield / Cython packaging, signed `.so` export from Zone A, multi-agent PR review, OPA/Rego,
+AI DLP, `.mdc` stratified rules and handshake protocols (CLAUDE.md + permissions + hooks
+replace them), scores 0-100, SARIF.
