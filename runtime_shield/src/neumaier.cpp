@@ -27,7 +27,7 @@ int32_t neumaier_add(NeumaierState* s, double x) noexcept {
     if (!std::isfinite(x)) return 1;
     const double t = s->sum + x;
     double c = s->comp;
-    if (std::fabs(s->sum) >= std::fabs(x)) c += (s->sum - t) + x;
+    if (std::fabs(s->sum) < std::fabs(x)) c += (s->sum - t) + x;
     else c += (x - t) + s->sum;
     if (s->count == UINT64_MAX) return 2;  // counter saturated
     if (!std::isfinite(t) || !std::isfinite(c)) return 2;
