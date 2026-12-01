@@ -16,7 +16,7 @@ Status of this file: sections 1-5 and 8 are taken from what was actually run. It
 TO CONFIRM were not recorded when first installed; fix them the next time they are done.
 `bootstrap.sh` steps B1-B5 were run end-to-end on 2026-12-02 by Claude as a NEW user in an Ubuntu
 24.04.5 container (fresh clone, then twice to check it is idempotent): all `XONG`, `ALL_CHECKS_PASSED`.
-B6 could not be run there (no network to `downloads.claude.ai`). A run on a fresh WSL is still open.
+B6 could not be run there (no network to `downloads.claude.ai`). A fresh-WSL run of bootstrap.sh was done by the owner on 2026-12-02 (owner-reported; output not seen by Claude).
 
 ## 1. Windows side (manual)
 1. WSL2 with Ubuntu 24.04. In PowerShell (admin): `wsl --install -d Ubuntu-24.04`, reboot,
