@@ -20,8 +20,9 @@ echo "packages: $(.venv/bin/pip freeze | wc -l)"
 echo XONG_B2
 
 step "B3 full check"
-./check.sh > /tmp/bootstrap_check.txt 2>&1 || { tail -20 /tmp/bootstrap_check.txt; echo "check.sh RED"; exit 1; }
-tail -1 /tmp/bootstrap_check.txt
+OUT=$(mktemp)   # private temp file, never a fixed /tmp name
+./check.sh > "$OUT" 2>&1 || { tail -20 "$OUT"; echo "check.sh RED (full output: $OUT)"; exit 1; }
+tail -1 "$OUT"; rm -f -- "$OUT"
 echo XONG_B3
 
 step "B4 Zone directories (contents are restored by hand, see REBUILD.md section 5)"
