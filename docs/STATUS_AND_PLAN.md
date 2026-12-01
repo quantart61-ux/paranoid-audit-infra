@@ -4,7 +4,7 @@ Source of truth for what exists, what is broken, and the agreed order of work.
 Rule: every "done" line below is backed by a command in this repo. Anything not
 verified is marked so. Update this file in the same commit that changes the status.
 
-## 1. Verified state (as of commit 365d289 + CLAUDE.md)
+## 1. Verified state (as of commit b863177, branch `docs/g2-t7-runbook05`)
 
 | Area | State | Evidence |
 |---|---|---|
@@ -14,12 +14,15 @@ verified is marked so. Update this file in the same commit that changes the stat
 | ABI fuzzing | 14 tests; found and fixed 2 real bugs | `tests/unit/test_fuzz_abi.py`, case study 2 |
 | Breaker (4 states, injected clock) | Done as a library | `tests/unit/test_breaker.py` |
 | Audit log (JSONL, SHA-256 chain, flock, O_APPEND, fsync) | Done as a library; 3 known defects (section 2) | `tests/unit/test_audit*.py` |
-| Head anchoring + CLI | `python -m governance.audit head FILE`, `... verify FILE --expect-head HASH`; since task 6 (2026-12-01, not committed) automatic: `risk_cli run/ack/verify --anchor FILE` (T11; local anchor, same-user deletion of log+anchor is not stopped, see `docs/GOVERNANCE_POLICY.md`) | `tests/unit/test_audit_anchor.py`, `tests/unit/test_audit_has_record.py`, `tests/unit/test_risk_cli_anchor.py` |
+| Head anchoring + CLI | `python -m governance.audit head FILE`, `... verify FILE --expect-head HASH`; since commit `046457f` (task 6, 2026-12-01) automatic: `risk_cli run/ack/verify --anchor FILE` (T11; local anchor, same-user deletion of log+anchor is not stopped, see `docs/GOVERNANCE_POLICY.md`) | `tests/unit/test_audit_anchor.py`, `tests/unit/test_audit_has_record.py`, `tests/unit/test_risk_cli_anchor.py` |
 | `engine.py` (var_es + breaker + audit, fail-closed) | Done; called by `governance/risk_cli.py` since task 5 (G1). Task 4 (2026-12-01): after an audit write failure, `acknowledge()` first writes a back-filled `AUDIT_WRITE_FAILED` record (time, reason, lost event kind) and only then `HUMAN_ACK`; if the back-fill fails it stays TRIPPED and writes no `HUMAN_ACK`. The "already TRIPPED -> refuse" branch of `evaluate` is now covered | `tests/unit/test_engine.py`, `tests/unit/test_engine_ack_backfill.py` (7 tests; 4 red before; 7 mutations red, see `docs/plans/task4.md`) |
 | `audit-gate` | 6 rules AG001-AG006; regex + Python `ast` | `tests/unit/test_audit_gate*.py` |
 | Benchmarks | 4 Fail->Pass scenarios | `benchmarks/run_benchmarks.sh` |
 | Isolation (Zone A/B, bwrap) | 5 tests pass: T1, T3, T3b, T4, T5; rerun 2026-11-30 by the owner with the new `zone-b` launcher: passed=5 failed=0 | `infra/isolation_tests.sh` |
 | Zone B judge (T6-safe, installed 2026-11-30) | `judge.sh COPY BASE_REF`: never runs git, scripts, tests or `.venv` from the copy; diff = `git archive BASE_REF` of the real repo vs the copy; rejects (exit 3) symlinks, non-regular files, hard links, control characters in names, a symlinked/non-directory or nested `.git`, any `.gitattributes` change, changes outside `runtime_shield/` and new `tests/unit/test_*.py` (more only with `--allow PATH`); runs the pristine `check.sh` in bwrap (`--unshare-all`, `$HOME` and `/mnt/c` masked, `.venv` read-only). `zone_b_run.sh` uses it for the pre-check and the verdict and makes the patch with `diff -ruN`; launcher mounts `.venv` read-only | `infra/test_judge_t6.sh` (owner, outside the sandbox: PASS; mutation running git on the copy: FAIL, both payloads ran) |
+| Zone B judge mode (G2, commit `0204069`, 2026-12-01) | With `ZONE_B_PROJ` set, `zone-b` mounts read-only in the copy: `check.sh build.sh san.sh alloc.sh tests harness benchmarks infra governance requirements.txt AGENTS.md opencode.json CLAUDE.md .claude` (and `.git`, `.venv` as before). `ZONE_B_ALLOW` (space-separated top-level names from that list) opens only the named ones. Normal sessions (no `ZONE_B_PROJ`) are unchanged. Details and residuals: `docs/THREAT_MODEL.md` T7, runbook 05 | `infra/test_zone_b_judge_mode.sh`: new launcher 20/20 PASS, old launcher 15 FAIL (both owner-reported, outside the sandbox; not re-run by Claude) |
+| CI (PR #1, merge `b024b59`, commit `a9016e7`, 2026-12-01) | `.github/workflows/check.yml`: job `check` runs `./check.sh` on every pull request and on pushes to `main`; `permissions: contents: read`. Not run in CI: the bwrap/Ollama tests under `infra/` (they need the owner's WSL) | the workflow file; the result of the GitHub run was not seen by Claude |
+| Branch protection (ruleset `protect-main`) | Active, bypass list empty, default branch: restrict deletions, block force pushes, require a pull request (0 approvals), require status check `check`. "Restrict updates" is deliberately NOT enabled (with an empty bypass list it blocks merges too). Owner-configured 2026-12-01. Commit `b863177` was pushed by a test run BEFORE the ruleset existed (left in place, no force push) | runbook 05 section 4: rules API shows `deletion non_fast_forward pull_request required_status_checks ['check']`; a direct push to `main` is rejected with GH013, exit 1 (both owner-reported) |
 | Zone B runs | Run A (AG006) PASS; run B2 (history-free copy) PASS, 1 run each, both with the OLD judge | `infra/results.md` |
 | Case studies | 8 | `docs/case-studies/` |
 | Docs | `MASTER_ARCHITECTURE_SPEC.md`, `ABI_CONTRACT.md`, `NUMERICAL_POLICY.md`, `GOVERNANCE_POLICY.md` | `docs/` |
@@ -54,7 +57,7 @@ the judge's bwrap; `zone_b_run.sh` with a real agent; red branch of `stop_check.
 | H1 | A torn last line makes `_read_tail` raise `orjson.JSONDecodeError`, which is not `AuditWriteError`, so the breaker may never see `AUDIT_WRITE_FAILED` | FIXED 2026-12-01 (not committed): hypothesis confirmed by running (6 tests red with raw `orjson.JSONDecodeError`). `_read_tail` now raises `AuditWriteError` for a last byte that is not 0x0A and for undecodable JSON/UTF-8; log never touched. `tests/unit/test_audit_tail_h1.py` (6 tests incl. engine -> TRIPPED); 2 mutations red; `./check.sh` ALL_CHECKS_PASSED |
 | H2 | New log file is created without fsync of the parent directory | FIXED 2026-12-01 (not committed): `append` fsyncs the parent directory before the first record whenever the file is empty (so a retry after a failed dir fsync also syncs). `tests/unit/test_audit_dirsync_h2.py` (4 tests; order `fsync_dir, write, fsync_file`; not repeated for an existing log; failure -> `AuditWriteError`, nothing written). 3 failed before; 3 mutations red. Test checks the CALL; a real power loss was not simulated |
 | G1 | Breaker and audit are not wired into any real path | WIRED 2026-12-01 (task 5, not committed): `python -m governance.risk_cli run/ack/verify` (state kept between runs, every decision in the v2 log, exit codes 0/10/20/2 in `docs/GOVERNANCE_POLICY.md`). `tests/unit/test_risk_cli.py` (64 tests; collection failed before: module missing); mutations in `docs/plans/task5.md`. Open: nothing in the repo calls the CLI yet (it is the entry point, not a hook into another system); defaults trip on very large inputs (latency); a missing STATE with a non-empty LOG is TRIPPED (`STATE_MISSING`, owner review F5); deleting STATE and LOG together still resets to NORMAL unless `--anchor` is used (task 6) |
-| G2 | Agents in Zone B can write protected paths; the judge only detects afterwards | Verified from launcher |
+| G2 | Agents in Zone B can write protected paths; the judge only detects afterwards | DONE 2026-12-01 (commit `0204069`): judge mode (`ZONE_B_PROJ` set) mounts every gate file read-only in the copy, `ZONE_B_ALLOW` opens named top-level paths only. `infra/test_zone_b_judge_mode.sh` 20/20 PASS on the new launcher, 15 FAIL on the old one (owner-reported). Residual: paths outside the list (`docs/`, `scripts/`, `.github/`, `README.md`) stay writable and are caught only by the judge afterwards; delete/rename of a mounted gate file is not tested (runbook 05 section 2) |
 | G3 | Host runs agent-written code: a planted `core.fsmonitor`, or a `diff.*.textconv` with `.gitattributes`, ran on the host during git commands like those in `judge.sh` | MITIGATED 2026-12-01. Judge path since 2026-11-30 (`infra/test_judge_t6.sh` PASS + mutation FAIL). Normal Zone B sessions: `zone-b` mounts `.git` read-only (`infra/test_zone_b_launcher.sh` L3, L3b: old launcher FAIL, new PASS). Residual: Zone B agents cannot commit (by design); a `.gitattributes` in the working tree has no effect without a driver in `.git/config` or `~/.gitconfig`, both read-only |
 | G4 | Zone B can read unmasked credentials (OmniRoute data and `.env`, other dotfiles) | MITIGATED 2026-12-01: `zone-b` masks `$HOME` (tmpfs), binds back only the OpenCode dirs and `~/.gitconfig` (read-only), clears the environment (allow-list). `infra/test_zone_b_launcher.sh`: old launcher FAIL L1, L2; new PASS 12/12 (owner) |
 | G5 | Zone A bridge forwarded every Ollama endpoint, including `/api/pull` | MITIGATED 2026-12-01: `~/bin/ollama-bridge` allows only listed endpoints and locally installed models. `infra/test_ollama_bridge.sh` 12/12 PASS on the owner's machine (real Ollama) and against a fake Ollama that received only the one allowed request; `isolation_tests.sh` T3, T3b, T4 PASS through the bridge. The `--socat` mutation run after the Host-header fix was not seen by the reviewer |
@@ -129,7 +132,7 @@ this file. One step per commit or small group of commits.
    These are the cross-language contract for Tier 2.
 6. (DONE 2026-12-01, task 5: `governance/risk_cli.py`; see G1 and `docs/plans/task5.md`) Wire one real path through `engine.py` (G1). Exact path to be decided in
    THREAT_MODEL.md; it must be something that runs on every use, not a demo.
-7. Prevention for G2: in untrusted-agent / judge mode only (an explicit launcher flag,
+7. (DONE 2026-12-01, commit `0204069`; see G2 and runbook 05) Prevention for G2: in untrusted-agent / judge mode only (an explicit launcher flag,
    e.g. the existing `ZONE_B_PROJ` run copy), mount read-only everything `check.sh` runs
    or reads: `check.sh`, `build.sh`, `san.sh`, `alloc.sh`, `tests/`, `harness/`,
    `benchmarks/`, `infra/`, `governance/`, `requirements.txt`, `AGENTS.md`,
@@ -138,6 +141,14 @@ this file. One step per commit or small group of commits.
    the judge still uses the pristine copy from the real repo (THREAT_MODEL T6). A test
    proves writes to the other paths fail. The owner's normal editing session is not
    affected.
+
+## 3b. Open items (kept accurate; none is started)
+- Stop hook weaknesses (runbook 03, section 3).
+- Fixture for an overflowing float literal such as `1e999` (the mutation "plain `float` instead of the strict parser" survives).
+- Pin `actions/checkout` in `.github/workflows/check.yml` to a commit SHA (now `@v4`, a movable tag).
+- Off-machine anchoring: the anchor file is local; the same user can delete log, state and anchor together (T11 residual).
+- Recovery after an anchor mismatch: the code has no re-baseline or repair command. Only a restored original log clears it (shown); if no such copy exists there is no path (runbook 05 section 1.4).
+- Found while writing runbook 05: `risk_cli ack` WITHOUT `--anchor` succeeds on a log that does not match the anchor (shown, exit 0); the anchor is enforced only when the flag is passed on every call.
 
 ## 4. Tier 2 (`audit-control-plane`, TypeScript) - starts only after step 5
 

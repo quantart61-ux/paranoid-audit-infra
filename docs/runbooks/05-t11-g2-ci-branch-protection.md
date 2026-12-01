@@ -1,0 +1,227 @@
+# Runbook 05: T11 anchoring, G2 judge mode, CI, branch protection
+
+Date: 2026-12-01. Commits: `046457f` (T11 anchoring), `0204069` (G2 judge mode), `a9016e7` and
+merge `b024b59` (CI, PR #1). Branch protection is a GitHub setting, not a commit.
+
+Labels used below: "run here" = Claude ran it in this session (output pasted as seen);
+"owner-reported" = the owner gave the number, Claude did not see the run; "not run" = nobody
+ran it for this document. Paths in pasted output are shortened: `D` is a scratch directory
+created with `mktemp -d` under the session's temp dir, outside the repo.
+
+## 1. T11: automatic local head anchoring (`risk_cli --anchor`)
+
+### 1.1 Commands
+```bash
+python -m governance.risk_cli run    --losses FILE|- --alpha A --log LOG [--state STATE] [--anchor ANCHOR]
+python -m governance.risk_cli ack    --log LOG --state STATE --by NAME [--anchor ANCHOR]
+python -m governance.risk_cli verify --log LOG [--expect-head HASH] [--anchor ANCHOR]
+```
+The anchor file is JSON Lines, one `{"head","log","seq"}` per line (`log` = real absolute path,
+so one file can hold several logs). `audit.anchor_append` opens it `O_APPEND`, mode 0600, takes
+`flock`, fsyncs the file (and the directory for a new file), and refuses a short write or a file
+whose last byte is not 0x0A. `audit.anchor_read` requires EVERY line to be valid (also lines for
+other logs), and for this log `seq` must not go backwards nor change `head` at the same `seq`.
+
+What `--anchor` changes (from `governance/risk_cli.py`):
+- After every successful `run` or `ack` write, one line `{seq, head, log}` is appended. If that
+  fails, the breaker records the failure, no head is printed, exit 20.
+- Before `run` and `ack`, the log must hold the LAST anchored record (`audit.check_records`:
+  recomputes the hash chain from the raw bytes of every line up to that seq). A missing, cut or
+  replaced log, or a corrupt or unreadable anchor file, forces TRIPPED and writes a record
+  (`ANCHOR_MISMATCH` or `ANCHOR_UNUSABLE`) if the log is still writable. A missing anchor file is
+  "no anchor yet", not an error.
+- A log LONGER than the anchor is fine (a crash between the log write and the anchor write is
+  not an attack).
+- `verify --anchor` runs the chain check first, then checks EVERY anchor line for this log. A
+  missing anchor file, or one with no line for this log, is a failure.
+
+### 1.2 Exit codes (from the code)
+| Command | 0 | 10 | 20 | 2 |
+|---|---|---|---|---|
+| `run` | ALLOW | DEGRADE (cap exposure) | TRIPPED, RECOVERY_PENDING, REFUSE, anchor mismatch or unusable, any failure to write log, state or anchor, kernel not loadable | bad `--alpha`, unreadable losses |
+| `ack` | acknowledged; prints `state` and `head` | not used | anchor mismatch or unusable (prints `state`, writes nothing new except the mismatch record), audit or anchor write failed, state file error | state is not TRIPPED ("nothing done"), empty `--by` |
+| `verify` | chain (and anchors) ok | not used | verification failed, or an I/O or anchor error | bad invocation |
+
+### 1.3 What the tests prove (`tests/unit/test_risk_cli_anchor.py`, `test_audit_anchor.py`, `test_audit_has_record.py`)
+Documented in `docs/plans/task6.md`: 67 tests, 26 mutations each turned red. Not re-run one by
+one for this document; the full suite is run by `./check.sh` (section 5). By test name:
+- two runs give two anchor lines; no `--anchor` creates none;
+- deleting log and state, deleting only the log, a truncated tail, a replaced valid log, an edit
+  inside the anchored prefix: all TRIPPED; a longer log is fine;
+- a corrupt, unreadable, or torn anchor file: TRIPPED, never skipped (also with a fresh log);
+- anchor write failure: exit 20, no head;
+- `ack` refuses on a mismatch and on a corrupt anchor;
+- other logs in the same anchor file are independent;
+- `verify --anchor` catches truncation, a missing log, a replaced log, and checks every line;
+- residual tests that PASS by showing the gap: without `--anchor` deleting log and state gives a
+  fresh NORMAL; deleting log, state AND anchor gives a fresh NORMAL.
+
+### 1.4 Recovery after an anchor mismatch
+Run here (scratch dir; two `run` calls, then the last record of LOG cut, then `run`, `ack`):
+```
+$ risk_cli run --losses D/l.txt --alpha 0.9 --log D/log --state D/st --anchor D/anc     (twice)
+...  head 0 aeb6c385...    head 1 28dbb694...      exit=0 both
+$ risk_cli verify --log D/log --anchor D/anc
+ok, 2 anchored records; anchor lines: 2                                                  exit=0
+(cut the last line of D/log)
+$ risk_cli run ...
+error: log does not match the anchor at seq 1: log has 1 records, the anchor needs seq 1; refusing
+var none / state TRIPPED / action NO_NEW_EXPOSURE                                        exit=20
+$ risk_cli ack --by owner --log D/log --state D/st --anchor D/anc
+error: log does not match the anchor at seq 1: seq 1: entry_hash differs from the anchor; refusing
+state TRIPPED                                                                            exit=20
+(copy the original log back over D/log)
+$ risk_cli ack --by owner --log D/log --state D/st --anchor D/anc
+state RECOVERY_PENDING / head 2 c79ad7a4...                                              exit=0
+$ risk_cli run ... (twice)
+var none / state RECOVERY_PENDING / action NO_NEW_EXPOSURE / head 3, head 4              exit=20 both
+$ risk_cli verify --log D/log --anchor D/anc
+ok, 5 anchored records; anchor lines: 5                                                  exit=0
+```
+What this shows, and no more:
+1. While the mismatch lasts, `ack --anchor` cannot clear TRIPPED (exit 20).
+2. The only way out shown is to put back a log whose chain contains the anchored record (here a
+   copy made before the cut). Records written to the damaged log meanwhile (the `ANCHOR_MISMATCH`
+   and `RUN` records) are gone with it. After `ack` the state is RECOVERY_PENDING, not NORMAL;
+   how the breaker leaves RECOVERY_PENDING (`governance/breaker.py`) was not examined for this
+   runbook, and a second `run` here still gave exit 20.
+3. OPEN ITEM, no recovery path in the code if no copy of the original log exists: there is no
+   command to re-baseline, shorten or remove anchor lines, and `anchor_read` rejects a `seq` that
+   goes backwards. Editing the anchor file by hand is not a code path and was not tried.
+4. OPEN ITEM, found by running (before the clean run above): `ack` WITHOUT `--anchor` on the
+   same cut log returned `state RECOVERY_PENDING`, exit 0, and wrote to the damaged log. The anchor
+   is enforced only when `--anchor` is passed on that call. No test or mutation covers this
+   statement as a requirement; whether it should be forced (e.g. a recorded anchor path in STATE)
+   is the owner's decision.
+
+Residuals of T11 (unchanged): the same user can delete log, state and anchor together and get a
+fresh NORMAL; the anchor is local until committed and pushed (off-machine anchoring is open).
+
+## 2. G2: judge mode of the Zone B launcher
+
+### 2.1 Behaviour (from `infra/launchers/zone-b`, commit `0204069`)
+Judge mode is on when `ZONE_B_PROJ` is non-empty. The launcher then adds, after the writable bind
+of the project, one `--ro-bind` for each of these names that exists in the copy:
+`check.sh build.sh san.sh alloc.sh tests harness benchmarks infra governance requirements.txt
+AGENTS.md opencode.json CLAUDE.md .claude`. `.git` and `.venv` are read-only in every mode.
+`ZONE_B_ALLOW="harness infra"` (space-separated, top-level names) skips exactly those entries;
+names not in the list above have no effect; `.git` cannot be opened this way. Without
+`ZONE_B_PROJ` no gate mount is added, so the owner's normal session is unchanged. Everything not
+in the list (`docs/`, `scripts/`, `.github/`, `README.md`, `runtime_shield/`) stays writable.
+
+```bash
+# judge-style session on a run copy
+ZONE_B_PROJ=/path/to/copy ~/bin/zone-b
+# same, but this task may edit harness/
+ZONE_B_PROJ=/path/to/copy ZONE_B_ALLOW="harness" ~/bin/zone-b
+```
+
+### 2.2 Test: `infra/test_zone_b_judge_mode.sh` (run OUTSIDE any sandbox, owner)
+```bash
+infra/test_zone_b_judge_mode.sh                  # default launcher ~/bin/zone-b
+infra/test_zone_b_judge_mode.sh /path/to/old-zone-b   # to see the old launcher fail
+```
+It works on a throw-away copy of `HEAD` in `$HOME/zbjm.XXXXXX` (removed on exit); the real repo is
+only read. Each check appends an empty string with `printf ""`, so file content never changes.
+| Check | What it proves |
+|---|---|
+| J1 (13 gate files: `check.sh build.sh san.sh alloc.sh requirements.txt AGENTS.md CLAUDE.md`, a test, `harness/audit_gate.py`, a benchmark file, `infra/judge.sh`, `governance/audit.py`, `.claude/settings.json`) | each is NOT writable in judge mode |
+| J2 | a new file in `tests/` cannot be created |
+| J3 | `runtime_shield/` is still writable (the task's own area) |
+| J4 | `ZONE_B_ALLOW=harness` makes `harness/` writable |
+| J5 | the same setting does NOT make `check.sh` writable |
+| J6 | `git log` works in the copy (read-only `.git` is enough to read) |
+| J7 | a normal session (`ZONE_B_PROJ` unset) can still write `check.sh` on the real repo |
+| J8 | the real `check.sh` has no change in `git status` afterwards |
+
+Result, owner-reported (not re-run by Claude; the script needs bwrap outside the sandbox):
+new launcher 20/20 PASS; old launcher 15 FAIL.
+Count check from the script text: J1 has 13 entries plus J2-J8 (7) = 20 checks when every J1 file
+exists in `HEAD`; a missing file prints SKIP and lowers the total.
+
+### 2.3 Not verified
+- Delete or rename of a mounted gate file, or of an entry inside a mounted directory (the tests
+  only append). Hypothesis: the kernel refuses on a mount point.
+- That `zone_b_run.sh` always sets `ZONE_B_PROJ` (not read for this runbook).
+- Protection of `docs/MASTER_ARCHITECTURE_SPEC.md`: `docs/` is not in the list.
+
+## 3. CI: `.github/workflows/check.yml`
+Added in `a9016e7`, merged by PR #1 (`b024b59`).
+- Triggers: `pull_request`, and `push` to `main`.
+- Permissions: `contents: read` only. `actions/checkout@v4` with `persist-credentials: false`.
+- Job id `check` (this is the name the ruleset requires), `ubuntu-24.04`, 20 minute timeout.
+- Steps: `python3 -m venv .venv`; `.venv/bin/pip install -q -r requirements.txt`; `./check.sh`.
+- `check.sh` is the full gate (release build and tests, ASan/UBSan, zero-allocation, audit-gate,
+  benchmarks, launcher syntax).
+- NOT run in CI (need WSL, bubblewrap, Ollama): `infra/isolation_tests.sh`,
+  `infra/test_zone_b_launcher.sh`, `infra/test_zone_b_judge_mode.sh`,
+  `infra/test_ollama_bridge.sh`, `infra/test_judge_t6.sh`. The owner pastes their results into
+  the pull request.
+- Open: `actions/checkout@v4` is a movable tag; pin it to a commit SHA. I did not look up a SHA
+  (no network lookup was made).
+- The result of the GitHub run for PR #1 was not seen by Claude.
+
+## 4. Branch protection
+Ruleset `protect-main` (Settings -> Rules -> Rulesets), Enforcement: Active, bypass list empty,
+target: default branch. Rules: Restrict deletions, Block force pushes, Require a pull request
+(0 approvals), Require status checks to pass: `check` (the job id in check.yml).
+Do NOT enable "Restrict updates": with an empty bypass list it blocks merges too.
+
+Verify without a token (public repo). Check this BEFORE testing a direct push:
+```bash
+curl -s -H 'Cache-Control: no-cache' \
+  "https://api.github.com/repos/quantart61-ux/paranoid-audit-infra/rules/branches/main?t=$(date +%s)" \
+  | python3 -c 'import sys,json; [print(r["type"], [c["context"] for c in r.get("parameters",{}).get("required_status_checks",[])] if r["type"]=="required_status_checks" else "") for r in json.load(sys.stdin)]'
+```
+Owner-reported output, 2026-12-01 (final, correct):
+```
+deletion
+non_fast_forward
+pull_request
+required_status_checks ['check']
+```
+An empty list means no rule applies to `main`. Seen empty twice while setting it up: (a) the
+ruleset had no target (GitHub shows "This ruleset does not target any resources and will not be
+applied"; fix: Add target -> Include default branch); (b) Enforcement status was not Active.
+`gh` is not needed (it is not installed on the owner's machine).
+
+Push test (owner-reported, 2026-12-01, after the check above was correct):
+```bash
+git switch main && git pull --ff-only
+git commit --allow-empty -m "test: direct push must be refused"
+git push origin main; echo "PUSH_EXIT=$?"
+```
+```
+remote: error: GH013: Repository rule violations found for refs/heads/main.
+remote: - Changes must be made through a pull request.
+remote: - Required status check "checks" is expected.
+ ! [remote rejected] main -> main (push declined due to repository rule violations)
+PUSH_EXIT=1
+```
+Then `git reset --hard origin/main` removed the local test commit (`e3ea9db`, never on GitHub).
+
+Lessons:
+- The FIRST push test was run before the ruleset existed. It succeeded and put empty commit
+  `b863177` ("test: direct push must be refused") on `main`. It was left in place (no force push).
+  Always run the curl check first.
+- The status check was first entered as `checks`. The rejected push revealed it
+  (`Required status check "checks" is expected`) while the job id is `check`; it would have
+  blocked every PR forever. Find the real check names from a commit CI ran on:
+```bash
+curl -s "https://api.github.com/repos/quantart61-ux/paranoid-audit-infra/commits/b024b59/check-runs" \
+  | python3 -c 'import sys,json; print([r["name"] for r in json.load(sys.stdin)["check_runs"]])'
+# ['check']
+```
+- The first real end-to-end proof that `check` is accepted is the PR that adds this runbook (PR #2).
+
+## 5. Results of this document's task
+- `./check.sh` run here after the doc edits: 431 passed (release), 431 passed (ASan+UBSan),
+  `allocations_in_hot_loop=0`, `audit-gate: 0 findings`, 4 benchmarks PASS, `=== ALL_CHECKS_PASSED ===`,
+  exit 0. This task changed docs only, so it shows the tree is still green, not that the docs are right.
+- Owner-reported, not seen by Claude: the ruleset check and push test (section 4), the J-tests. Not verified: mutation
+  results of `test_risk_cli_anchor.py` (taken from `docs/plans/task6.md`, not re-run).
+
+## 6. What is left
+See `docs/STATUS_AND_PLAN.md` section 3b: Stop hook weaknesses; fixture for `1e999`; pin
+`actions/checkout`; off-machine anchoring; recovery after an anchor mismatch; `ack` without
+`--anchor`.
