@@ -15,8 +15,7 @@ cd "$(git rev-parse --show-toplevel)"
 G=(git -c core.fsmonitor= -c core.hooksPath=/dev/null --no-pager)
 
 cur=$("${G[@]}" branch --show-current)
-if [ "$cur" = main ]; then "${G[@]}" switch -c "$BR"
-elif [ "$cur" != "$BR" ]; then echo "ship: on branch '$cur', not '$BR'" >&2; exit 2; fi
+[ "$cur" = main ] || [ "$cur" = "$BR" ] || { echo "ship: on branch '$cur', not '$BR'" >&2; exit 2; }
 
 changes=$("${G[@]}" status --porcelain --untracked-files=all)
 [ -n "$changes" ] || { echo "ship: nothing to commit" >&2; exit 2; }
@@ -31,6 +30,7 @@ if [ -n "$prot" ]; then
   [ "$ALLOW" = --allow-protected ] || { echo "ship: refused. Review them, then re-run with --allow-protected." >&2; exit 3; }
 fi
 
+if [ "$cur" = main ]; then "${G[@]}" switch -c "$BR"; fi   # only after every check passed
 "${G[@]}" add -A
 "${G[@]}" commit -q -m "$MSG"
 "${G[@]}" push -q -u origin "$BR"
