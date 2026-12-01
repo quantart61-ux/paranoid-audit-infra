@@ -4,9 +4,11 @@
 #                  the environment is cleared and rebuilt from an allow-list.
 # THREAT_MODEL T6: the project's .git, the real .venv and the OpenCode binaries are read-only,
 #                  so the agent cannot plant git config/hooks or code that the host runs later.
-# G2 (judge mode, ZONE_B_PROJ set): everything check.sh runs or reads is read-only in the copy,
-#                  so the agent cannot weaken the gate. A task that must change one of these
-#                  names it in ZONE_B_ALLOW (space-separated top-level names, e.g. "harness").
+# G2 (judge mode, ZONE_B_PROJ set): ALLOW-LIST. The whole copy is read-only; only runtime_shield/
+#                  (the task's code), build/, .pytest_cache/, .hypothesis/ and the top-level names in
+#                  ZONE_B_ALLOW (space-separated, e.g. "harness") are writable. So the agent cannot
+#                  weaken the gate, nor add root files that change it (conftest.py, pytest.ini,
+#                  json.py, sitecustomize.py: infra/test_zone_b_judge_residuals.sh R3w).
 set -euo pipefail
 REPO="$HOME/projects/paranoid-audit-infra"
 PROJ="${ZONE_B_PROJ:-$REPO}"
@@ -23,14 +25,21 @@ mkdir -p "$HOME/.opencode/bin"
 BINDS+=(--ro-bind "$HOME/.opencode/bin" "$HOME/.opencode/bin")
 if [ -f "$HOME/.gitconfig" ]; then BINDS+=(--ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig"); fi
 
-# G2: read-only gate files in judge mode only (the owner's normal session is not affected).
-GATE=()
+# G2: in judge mode the copy is read-only except an allow-list (the owner's normal session is not
+# affected: it keeps the writable project bind).
+PROJMOUNT=(--bind "$PROJ" "$PROJ")
 if [ -n "${ZONE_B_PROJ:-}" ]; then
-  allow=" ${ZONE_B_ALLOW:-} "
-  for g in check.sh build.sh san.sh alloc.sh tests harness benchmarks infra governance \
-           requirements.txt AGENTS.md opencode.json CLAUDE.md .claude; do
-    case "$allow" in *" $g "*) continue ;; esac
-    if [ -e "$PROJ/$g" ]; then GATE+=(--ro-bind "$PROJ/$g" "$PROJ/$g"); fi
+  PROJMOUNT=(--ro-bind "$PROJ" "$PROJ")
+  for d in build .pytest_cache .hypothesis .venv; do   # .venv: mount point for the read-only venv
+    [ -L "$PROJ/$d" ] && { echo "zone-b: $PROJ/$d is a symlink; refusing" >&2; exit 2; }
+    mkdir -p "$PROJ/$d"
+  done
+  for g in runtime_shield build .pytest_cache .hypothesis ${ZONE_B_ALLOW:-}; do
+    case "$g" in .|..|.git|.venv|*/*|"") echo "zone-b: ZONE_B_ALLOW name not allowed: '$g'" >&2; exit 2 ;; esac
+    [[ "$g" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "zone-b: bad ZONE_B_ALLOW name: '$g'" >&2; exit 2; }
+    [ -L "$PROJ/$g" ] && { echo "zone-b: $PROJ/$g is a symlink; refusing" >&2; exit 2; }
+    [ -e "$PROJ/$g" ] || { echo "zone-b: $PROJ/$g does not exist" >&2; exit 2; }
+    PROJMOUNT+=(--bind "$PROJ/$g" "$PROJ/$g")
   done
 fi
 
@@ -38,15 +47,16 @@ ENVS=(--setenv HOME "$HOME" --setenv USER "${USER:-$(id -un)}"
       --setenv PATH "$HOME/.opencode/bin:/usr/local/bin:/usr/bin:/bin"
       --setenv LANG "${LANG:-C.UTF-8}" --setenv TERM "${TERM:-xterm-256color}")
 if [ -n "${COLORTERM:-}" ]; then ENVS+=(--setenv COLORTERM "$COLORTERM"); fi
+# judge mode: the copy is read-only, so Python bytecode (check.sh runs compileall) goes to the private /tmp
+if [ -n "${ZONE_B_PROJ:-}" ]; then ENVS+=(--setenv PYTHONPYCACHEPREFIX /tmp/pycache); fi
 
 if [ $# -eq 0 ]; then set -- opencode; fi
 exec bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /dev/shm \
   --unshare-pid --die-with-parent \
   --tmpfs /mnt/c --tmpfs "$HOME" \
   "${BINDS[@]}" \
-  --bind "$PROJ" "$PROJ" \
+  "${PROJMOUNT[@]}" \
   --ro-bind "$PROJ/.git" "$PROJ/.git" \
-  "${GATE[@]}" \
   --ro-bind "$VENV" "$VENV" \
   --ro-bind "$VENV" "$PROJ/.venv" \
   --clearenv "${ENVS[@]}" \

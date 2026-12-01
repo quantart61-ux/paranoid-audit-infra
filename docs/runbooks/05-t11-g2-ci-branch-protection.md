@@ -143,7 +143,7 @@ scheduler); a compromise of the GitHub account itself.
 
 ## 2. G2: judge mode of the Zone B launcher
 
-### 2.1 Behaviour (from `infra/launchers/zone-b`, commit `0204069`)
+### 2.1 Behaviour (from `infra/launchers/zone-b`, commit `0204069`; replaced by an allow-list on 2026-12-02, section 2.3)
 Judge mode is on when `ZONE_B_PROJ` is non-empty. The launcher then adds, after the writable bind
 of the project, one `--ro-bind` for each of these names that exists in the copy:
 `check.sh build.sh san.sh alloc.sh tests harness benchmarks infra governance requirements.txt
@@ -183,11 +183,43 @@ new launcher 20/20 PASS; old launcher 15 FAIL.
 Count check from the script text: J1 has 13 entries plus J2-J8 (7) = 20 checks when every J1 file
 exists in `HEAD`; a missing file prints SKIP and lowers the total.
 
-### 2.3 Not verified
-- Delete or rename of a mounted gate file, or of an entry inside a mounted directory (the tests
-  only append). Hypothesis: the kernel refuses on a mount point.
-- That `zone_b_run.sh` always sets `ZONE_B_PROJ` (not read for this runbook).
-- Protection of `docs/MASTER_ARCHITECTURE_SPEC.md`: `docs/` is not in the list.
+### 2.3 Residuals measured, and the allow-list launcher (2026-12-02)
+`infra/test_zone_b_judge_residuals.sh [LAUNCHER]` (needs bwrap, outside any sandbox; works on
+throw-away copies of `HEAD`):
+
+| Check | What it proves |
+|---|---|
+| R1 (8) | `rm`/`mv` of `check.sh`, `tests/`, a test file, `governance/audit.py`, `.claude/`, `requirements.txt` all fail in judge mode (mount points / read-only) |
+| R2 | `infra/zone_b_run.sh` launches `zone-b` only with `ZONE_B_PROJ` set |
+| R3w (4) | `conftest.py`, `pytest.ini`, `json.py`, `sitecustomize.py` cannot be created at the copy root |
+| R3j (3) | the T6-safe judge rejects (exit 3) a copy with a root `conftest.py`, `pytest.ini` or `json.py` |
+| R4 (9) | `runtime_shield/`, `build/`, `.pytest_cache/` writable; a new root file, `docs/`, `scripts/`, `.github/` not; `ZONE_B_ALLOW=docs` opens `docs/` and nothing else |
+| R5 (6) | `ZONE_B_ALLOW` of `.git`, `.venv`, `.`, `..`, `runtime_shield/src`, a missing name: launcher exits 2 |
+| R6 | `./check.sh` runs GREEN inside a judge-mode session |
+
+First measurement (owner, deny-list launcher of `0204069`): R1 8/8 and R2 PASS (T7 residuals b and d
+closed), R3j 3/3, but R3w 4 GAPs: in a judge-mode session the agent could add root files that change
+how `check.sh`/pytest behave (a root `conftest.py` is loaded by `pytest tests`; `json.py` shadows the
+standard module under `python -m`). Only the judge caught them afterwards.
+
+Fix: judge mode is now an ALLOW-LIST. The copy is bound read-only; only `runtime_shield/`, `build/`,
+`.pytest_cache/`, `.hypothesis/` and the names in `ZONE_B_ALLOW` are bound writable (each must exist,
+be a plain top-level name, not `.git`/`.venv`, not a symlink). `build/`, `.pytest_cache/`,
+`.hypothesis/` and the `.venv` mount point are created first. `PYTHONPYCACHEPREFIX=/tmp/pycache`
+is set in judge mode: `check.sh` runs `compileall` on `tests/`, which failed on the read-only tree
+(found by R6; the deny-list launcher had the same failure since `tests/` became read-only, so
+`check.sh` was never green inside a judge-mode session).
+
+Results (run by Claude in a container with bwrap 0.9.0, as root; OpenCode not installed there):
+| Suite | allow-list launcher | deny-list launcher (`0204069`) |
+|---|---|---|
+| `test_zone_b_judge_residuals.sh` | 32/32 | 14 passed, 18 failed |
+| `test_zone_b_judge_mode.sh` | 20/20 | 20/20 |
+| `test_zone_b_launcher.sh` | 11/12 (L7b: OpenCode not installed) | 11/12 (same) |
+The owner re-runs all three on WSL after installing (`infra/install.sh`).
+
+Still not covered: an agent running outside the launcher; what the judge does with paths opened by
+`ZONE_B_ALLOW` (it must be given the same `--allow`).
 
 ## 3. CI: `.github/workflows/check.yml`
 Added in `a9016e7`, merged by PR #1 (`b024b59`).
