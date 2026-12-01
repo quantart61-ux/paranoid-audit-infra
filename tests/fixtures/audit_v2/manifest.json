@@ -1,0 +1,68 @@
+{
+  "files": {
+    "crlf_line.jsonl": {
+      "expect": "REJECT",
+      "line": 2,
+      "python_message_contains": "0x0D",
+      "reason": "line 2 ends with 0x0D 0x0A"
+    },
+    "dollar_key.jsonl": {
+      "expect": "REJECT",
+      "line": 2,
+      "python_message_contains": "`$` key",
+      "reason": "event has a `$` key other than the exact $nf form"
+    },
+    "dup_entry_hash.jsonl": {
+      "expect": "REJECT",
+      "line": 2,
+      "python_message_contains": "entry_hash key inside body",
+      "reason": "entry_hash key appears inside the body as well as at the end"
+    },
+    "dup_nested_key.jsonl": {
+      "expect": "REJECT",
+      "line": 2,
+      "python_message_contains": "duplicate key",
+      "reason": "key \"x\" twice inside event.a.b"
+    },
+    "floats_edge.jsonl": {
+      "expect": "ACCEPT",
+      "reason": "-0.0, 1e308, 5e-324 round-trip as valid floats"
+    },
+    "int_above_2p63.jsonl": {
+      "expect": "REJECT",
+      "line": 2,
+      "python_message_contains": "64-bit",
+      "reason": "event integer 2^63 is outside the signed 64-bit range"
+    },
+    "monotonic_above_2p53.jsonl": {
+      "check": {
+        "field": "monotonic_ns",
+        "line": 1,
+        "value_str": "9007199254740993"
+      },
+      "expect": "ACCEPT",
+      "reason": "monotonic_ns of line 1 is 2^53+1; verifiers must keep it exact"
+    },
+    "nan_vs_string.jsonl": {
+      "expect": "ACCEPT",
+      "reason": "float NaN is {\"$nf\":\"NaN\"}, the string \"NaN\" stays a string; line 1 and line 2 must differ"
+    },
+    "one_byte_edit.jsonl": {
+      "expect": "REJECT",
+      "line": 2,
+      "python_message_contains": "entry_hash mismatch",
+      "reason": "one byte in record 2 changed (bravo -> cravo)"
+    },
+    "torn_last_line.jsonl": {
+      "expect": "REJECT",
+      "line": 2,
+      "python_message_contains": "torn line",
+      "reason": "last line cut: no 0x0A at end of file"
+    },
+    "tripped_ack_normal.jsonl": {
+      "expect": "ACCEPT",
+      "reason": "valid chain of 3 records for the recovery path"
+    }
+  },
+  "format": "audit-v2-golden"
+}

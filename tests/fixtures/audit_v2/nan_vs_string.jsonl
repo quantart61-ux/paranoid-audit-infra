@@ -1,0 +1,2 @@
+{"event":{"kind":"X","v":{"$nf":"NaN"}},"monotonic_ns":1000000000,"prev_hash":"0000000000000000000000000000000000000000000000000000000000000000","seq_id":0,"v":2,"wall_utc":"2026-01-01T00:00:01+00:00","entry_hash":"03fc862de05d6255e02e342ebe916425c9423a20b14e6e40060aa1158e5cf787"}
+{"event":{"kind":"X","v":"NaN"},"monotonic_ns":2000000000,"prev_hash":"03fc862de05d6255e02e342ebe916425c9423a20b14e6e40060aa1158e5cf787","seq_id":1,"v":2,"wall_utc":"2026-01-01T00:00:02+00:00","entry_hash":"b87fcd5e9a0888f361b9eed9ba98f25663478264691acef7d9e22d73f57e2061"}

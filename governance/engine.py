@@ -1,5 +1,6 @@
 from __future__ import annotations
 import ctypes, math, os, pathlib, time
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Callable, Optional, Sequence
 from governance import audit
@@ -45,6 +46,16 @@ class Engine:
         self.lib = lib or load_lib()
         self.bs = BreakerState()
         self.action = Action.ALLOW
+        # In-memory record of audit write failures not yet written to the log (first one + count).
+        self._write_failure: Optional[dict] = None
+
+    def _remember_failure(self, now_ns: int, reason: str, lost_kind: str) -> None:
+        if self._write_failure is None:
+            self._write_failure = {"failed_at_wall_utc": datetime.now(timezone.utc).isoformat(),
+                                   "failed_at_monotonic_ns": int(now_ns), "reason": reason,
+                                   "lost_event_kind": lost_kind, "failure_count": 1}
+        else:
+            self._write_failure["failure_count"] += 1
 
     def _apply(self, kind: Kind, now_ns: int, detail: dict) -> str:
         old = self.bs.state
@@ -55,12 +66,24 @@ class Engine:
             event.update(detail)
             try:
                 audit.append(self.audit_path, event)
-            except audit.AuditWriteError:
+            except audit.AuditWriteError as e:
+                self._remember_failure(now_ns, str(e), kind.value)
                 self.bs, self.action = step(self.bs, Kind.AUDIT_WRITE_FAILED, now_ns, self.cfg)
                 note = "audit write failed"
         return note
 
     def acknowledge(self, who: str = "operator") -> str:
+        if self._write_failure is not None:
+            # The log has no record of the failed write: write it (marked back-filled) BEFORE
+            # HUMAN_ACK. If that fails too, stay TRIPPED and write no HUMAN_ACK.
+            event = {"kind": Kind.AUDIT_WRITE_FAILED.value, "backfill": True}
+            event.update(self._write_failure)
+            try:
+                audit.append(self.audit_path, event)
+            except audit.AuditWriteError as e:
+                self._remember_failure(self.clock(), str(e), Kind.AUDIT_WRITE_FAILED.value)
+                return "audit write failed"
+            self._write_failure = None
         return self._apply(Kind.HUMAN_ACK, self.clock(), {"by": who})
 
     def evaluate(self, losses: Sequence[float], alpha: float) -> Result:
