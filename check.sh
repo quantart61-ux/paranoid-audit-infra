@@ -25,7 +25,10 @@ echo "[4d] Fail->Pass benchmarks"
 ./benchmarks/run_benchmarks.sh
 
 echo "[4e] launcher syntax"
-for f in infra/launchers/*; do bash -n "$f"; done
+for f in infra/launchers/*; do
+  if head -1 "$f" | grep -q python; then python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$f"
+  else bash -n "$f"; fi
+done
 bash -n infra/install.sh
 
 echo "[5/5] Spec files present"
