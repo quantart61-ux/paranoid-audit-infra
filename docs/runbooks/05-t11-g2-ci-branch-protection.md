@@ -38,8 +38,8 @@ What `--anchor` changes (from `governance/risk_cli.py`):
 ### 1.2 Exit codes (from the code)
 | Command | 0 | 10 | 20 | 2 |
 |---|---|---|---|---|
-| `run` | ALLOW | DEGRADE (cap exposure) | TRIPPED, RECOVERY_PENDING, REFUSE, anchor mismatch or unusable, any failure to write log, state or anchor, kernel not loadable | bad `--alpha`, unreadable losses |
-| `ack` | acknowledged; prints `state` and `head` | not used | anchor mismatch or unusable (prints `state`, writes nothing new except the mismatch record), audit or anchor write failed, state file error | state is not TRIPPED ("nothing done"), empty `--by` |
+| `run` | ALLOW | DEGRADE (cap exposure) | TRIPPED, RECOVERY_PENDING, REFUSE, anchor mismatch or unusable, any failure to write log, state or anchor, kernel not loadable | bad `--alpha`, unreadable losses, STATE is bound to another anchor or --anchor missing (task 7), nothing written |
+| `ack` | acknowledged; prints `state` and `head` | not used | anchor mismatch or unusable (prints `state`, writes nothing new except the mismatch record), audit or anchor write failed, state file error | state is not TRIPPED ("nothing done"), empty `--by`, STATE is bound to another anchor or --anchor missing (task 7), nothing written |
 | `verify` | chain (and anchors) ok | not used | verification failed, or an I/O or anchor error | bad invocation |
 
 ### 1.3 What the tests prove (`tests/unit/test_risk_cli_anchor.py`, `test_audit_anchor.py`, `test_audit_has_record.py`)
@@ -93,6 +93,10 @@ What this shows, and no more:
    is enforced only when `--anchor` is passed on that call. No test or mutation covers this
    statement as a requirement; whether it should be forced (e.g. a recorded anchor path in STATE)
    is the owner's decision.
+   FIXED by task 7 (`docs/plans/task7.md`): STATE now records the anchor's real path; `run`/`ack`
+   without that anchor exit 2 and write nothing (this paragraph is the history of the finding).
+   New residual: editing, corrupting or deleting STATE removes the binding. No unbind/rebind
+   command exists (open item, owner procedure to be decided).
 
 Residuals of T11 (unchanged): the same user can delete log, state and anchor together and get a
 fresh NORMAL; the anchor is local until committed and pushed (off-machine anchoring is open).

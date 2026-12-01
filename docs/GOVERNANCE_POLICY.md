@@ -37,6 +37,6 @@
      | 0 | ALLOW (NORMAL): var and es printed |
      | 10 | DEGRADE (DEGRADED, CAP_EXPOSURE): var and es printed, the caller must cap exposure |
      | 20 | TRIPPED, RECOVERY_PENDING, REFUSE (NO_NEW_EXPOSURE), or any failure to log, save state, lock, or load the C library: `var none`, `es none` |
-     | 2 | bad invocation (arguments, unreadable losses file, `ack` on a state that is not TRIPPED) |
+     | 2 | bad invocation (arguments, unreadable losses file, `ack` on a state that is not TRIPPED); also, for `run` and `ack`: STATE is bound to another anchor or `--anchor` is missing (task 7), nothing written |
 
    - Known residuals: without `--anchor`, deleting STATE and LOG together (or pointing `--state` at a new path with a new LOG) still gives a fresh NORMAL; with `--anchor` this is TRIPPED unless the anchor file is deleted too; the engine's default deadlines (soft 1 ms, hard 10 ms) apply, so a very large input trips the breaker by latency (n = 1e6 measured 18.9 ms in the kernel alone, 2026-12-01); `monotonic_ns` in STATE is not comparable across reboots (it is stored, not used in decisions); the RUN record's `input_sha256` is the SHA-256 of the exact input bytes read.
