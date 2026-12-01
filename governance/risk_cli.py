@@ -3,6 +3,7 @@ processes, every decision in the audit log (v2). Exit codes: 0 ALLOW, 10 DEGRADE
 REFUSE / any failure to log or save state, 2 bad invocation. See docs/GOVERNANCE_POLICY.md."""
 from __future__ import annotations
 import argparse, fcntl, hashlib, json, math, os, re, sys
+from datetime import datetime, timezone
 from typing import Optional
 from governance import audit
 from governance.breaker import Action, BreakerState, State
@@ -177,15 +178,19 @@ def _engine(log: str, state: Optional[str]):
     return eng, err, kind
 
 
-def _anchor_check(anchor: Optional[str], log: str):
+def _anchor_check(anchor: Optional[str], log: str, required: bool = False):
     """(reason, kind) when the anchor file forbids this run, else (None, None). A bad anchor file
-    is never skipped. If the file has lines for this log, LOG must hold the last anchored record."""
+    is never skipped. If the file has lines for this log, LOG must hold the last anchored record.
+    `required` (STATE is already bound): a missing file, or one with no line for this log, is
+    ANCHOR_UNUSABLE; unbound, it means "no anchor yet"."""
     if anchor is None:
         return None, None
     try:
-        entries = audit.anchor_read(anchor, log)
+        entries = audit.anchor_read(anchor, log, missing_ok=not required)
     except audit.AnchorError as e:
         return f"anchor unusable: {e}", "ANCHOR_UNUSABLE"
+    if required and not entries:
+        return "anchor unusable: STATE is bound but the anchor has no line for this log", "ANCHOR_UNUSABLE"
     if entries:
         seq, h = entries[-1]
         ok, msg = audit.check_records(log, {seq: h})
@@ -194,10 +199,10 @@ def _anchor_check(anchor: Optional[str], log: str):
     return None, None
 
 
-def _guard_anchor(eng: Engine, anchor: Optional[str], log: str):
+def _guard_anchor(eng: Engine, anchor: Optional[str], log: str, required: bool = False):
     """Run the anchor check; on failure force TRIPPED and log the reason (if still writable).
     Returns (reason or None, record failed)."""
-    reason, kind = _anchor_check(anchor, log)
+    reason, kind = _anchor_check(anchor, log, required)
     if reason is None:
         return None, False
     eng.restore(BreakerState(State.TRIPPED), eng.pending_write_failure)
@@ -227,23 +232,36 @@ def _fail(msg: str) -> int:
     return EXIT_REFUSE
 
 
+def _bind_if_anchored(bound: Optional[str], was_bound: bool, anchor: Optional[str], log: str):
+    """A new binding is stored only if the anchor file already has a line for this log: a bound
+    STATE with no anchor line is TRIPPED (ANCHOR_UNUSABLE), so a first run whose anchor write
+    failed must stay unbound and can be retried."""
+    if bound is None or was_bound:
+        return bound
+    try:
+        return bound if audit.anchor_read(anchor, log) else None
+    except audit.AnchorError:
+        return None
+
+
 def _save(eng: Engine, state: Optional[str], bound: Optional[str]) -> None:
     if state is not None:
         save_state(state, eng.bs, eng.pending_write_failure, bound)
 
 
 def _binding(state: Optional[str], anchor: Optional[str]):
-    """(anchor real path to store in STATE or None, refusal text or None). If STATE already names
+    """(anchor real path to store in STATE or None, refusal text or None, STATE was already bound).
+    If STATE already names
     an anchor, the call must pass the same file (compared by real path); else nothing is touched.
     Called before anything is written. A missing or corrupt STATE has no binding to enforce."""
     if state is None:
-        return None, None
+        return None, None, False
     bound = load_state_bound(state)[3]
     want = os.path.realpath(anchor) if anchor is not None else None
     if bound is not None and want != bound:
         got = f"got {want}" if want is not None else "got no --anchor"
-        return None, f"STATE is bound to anchor {bound}; {got}; nothing done"
-    return (bound if bound is not None else want), None
+        return None, f"STATE is bound to anchor {bound}; {got}; nothing done", True
+    return (bound if bound is not None else want), None, bound is not None
 
 
 def cmd_run(a) -> int:
@@ -258,7 +276,7 @@ def cmd_run(a) -> int:
     losses, bad = parse_losses(raw)
     try:
         with _Locked(a.state):
-            bound, refusal = _binding(a.state, a.anchor)
+            bound, refusal, was_bound = _binding(a.state, a.anchor)
             if refusal:
                 print(f"error: {refusal}", file=sys.stderr)
                 return EXIT_USAGE
@@ -269,7 +287,7 @@ def cmd_run(a) -> int:
             failed = False
             if err:
                 failed |= bool(eng.record({"kind": kind, "reason": err}))
-            aerr, afail = _guard_anchor(eng, a.anchor, a.log)
+            aerr, afail = _guard_anchor(eng, a.anchor, a.log, was_bound)
             failed |= afail
             res = eng.evaluate(losses, a.alpha)
             failed |= bool(res.note == "audit write failed")
@@ -287,7 +305,7 @@ def cmd_run(a) -> int:
                 head = _head_line(eng, a.log, a.anchor)
                 failed = head is None
             try:
-                _save(eng, a.state, bound)
+                _save(eng, a.state, _bind_if_anchored(bound, was_bound, a.anchor, a.log))
             except StateError as e:
                 return _fail(str(e))
             if failed:
@@ -313,7 +331,7 @@ def cmd_ack(a) -> int:
         return EXIT_USAGE
     try:
         with _Locked(a.state):
-            bound, refusal = _binding(a.state, a.anchor)
+            bound, refusal, was_bound = _binding(a.state, a.anchor)
             if refusal:
                 print(f"error: {refusal}", file=sys.stderr)
                 return EXIT_USAGE
@@ -322,7 +340,7 @@ def cmd_ack(a) -> int:
             except OSError as e:
                 return _fail(f"engine unavailable: {e}")
             failed = bool(err and eng.record({"kind": kind, "reason": err}))
-            aerr, afail = _guard_anchor(eng, a.anchor, a.log)
+            aerr, afail = _guard_anchor(eng, a.anchor, a.log, was_bound)
             if aerr:                               # never acknowledge on top of a log we do not trust
                 _save(eng, a.state, bound)
                 print(f"state {eng.bs.state.value}")
@@ -337,7 +355,7 @@ def cmd_ack(a) -> int:
             if not failed:
                 head = _head_line(eng, a.log, a.anchor)
                 failed = head is None
-            _save(eng, a.state, bound)
+            _save(eng, a.state, _bind_if_anchored(bound, was_bound, a.anchor, a.log))
     except StateError as e:
         return _fail(str(e))
     print(f"state {eng.bs.state.value}")
@@ -348,16 +366,150 @@ def cmd_ack(a) -> int:
     return EXIT_ALLOW
 
 
+def _refuse(msg: str) -> int:
+    print(f"error: {msg}; nothing done", file=sys.stderr)
+    return EXIT_USAGE
+
+
+def _utc_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _move_log_aside(log: str):
+    """(file name or None, sha256 or None). Never deletes and never overwrites: the new name is
+    claimed with os.link (fails if it exists), the old name is removed only after that."""
+    if not os.path.lexists(log):
+        return None, None
+    stamp, n = _utc_stamp(), 1
+    while True:
+        cand = f"{log}.rebaseline-{stamp}-{n}"
+        try:
+            os.link(log, cand)
+            break
+        except FileExistsError:
+            n += 1
+    h = hashlib.sha256()
+    with open(cand, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    os.unlink(log)
+    audit._fsync_dir(log)
+    return os.path.basename(cand), h.hexdigest()
+
+
+def _usable_state(state: str):
+    """(BreakerState, write failure, bound anchor, refusal text or None)."""
+    if not os.path.exists(state):
+        return None, None, None, "STATE does not exist"
+    bs, wf, err, bound = load_state_bound(state)
+    if err:
+        return None, None, None, f"STATE unusable: {err}"
+    return bs, wf, bound, None
+
+
+def cmd_rebaseline(a) -> int:
+    who, why = a.by.strip(), a.reason.strip()
+    if not a.confirm_history_lost:
+        return _refuse("--confirm-history-lost is required: the old log leaves the anchored chain")
+    if not who or not why:
+        return _refuse("--by and --reason must not be empty")
+    try:
+        with _Locked(a.state):
+            bound, refusal, was_bound = _binding(a.state, a.anchor)
+            if refusal:
+                return _refuse(refusal)
+            bs, wf, _, refusal = _usable_state(a.state)
+            if refusal:
+                return _refuse(refusal)
+            if bs.state is not State.TRIPPED:
+                return _refuse(f"state is {bs.state.value}, not TRIPPED")
+            reason, kind = _anchor_check(a.anchor, a.log, was_bound)
+            if reason is None:
+                return _refuse("the anchor check for this log passes; use ack")
+            if kind == "ANCHOR_UNUSABLE":
+                return _refuse(reason)
+            seq, h = audit.anchor_read(a.anchor, a.log)[-1]
+            try:
+                eng = Engine(a.log)
+            except OSError as e:
+                return _fail(f"engine unavailable: {e}")
+            eng.restore(bs, wf)
+            head = None
+            try:
+                moved, sha = _move_log_aside(a.log)
+                rec = audit.append(a.log, {"kind": "REBASELINE", "by": who, "reason": why,
+                                           "prev_anchor": {"seq": seq, "head": h},
+                                           "old_log": moved, "old_log_sha256": sha})
+                audit.anchor_append(a.anchor, rec["seq_id"], rec["entry_hash"], a.log, prev=(seq, h))
+                head = f"head {rec['seq_id']} {rec['entry_hash']}"
+            except (OSError, audit.AuditWriteError) as e:
+                eng.note_write_failure(str(e), "REBASELINE")
+                print(f"error: rebaseline write failed: {e}", file=sys.stderr)
+            _save(eng, a.state, bound)
+    except StateError as e:
+        return _fail(str(e))
+    if head is None:
+        return EXIT_REFUSE
+    print(head)
+    return EXIT_ALLOW
+
+
+def cmd_rebind(a) -> int:
+    who, why = a.by.strip(), a.reason.strip()
+    if not who or not why:
+        return _refuse("--by and --reason must not be empty")
+    try:
+        with _Locked(a.state):
+            bs, wf, bound, refusal = _usable_state(a.state)
+            if refusal:
+                return _refuse(refusal)
+            if bound is None:
+                return _refuse("STATE is not bound to an anchor")
+            new = os.path.realpath(a.anchor)
+            if new == bound:
+                return _refuse("STATE is already bound to this anchor")
+            try:
+                old_segs = audit.anchor_segments(bound, a.log, missing_ok=False)
+                entries = audit.anchor_read(a.anchor, a.log)
+            except audit.AnchorError as e:
+                return _refuse(f"anchor unusable: {e}; if the history is lost use rebaseline")
+            ok, msg = audit.check_segments(a.log, old_segs)
+            if not ok:
+                return _refuse(f"the log does not match the OLD anchor {bound}: {msg}; "
+                               "rebind only copies a trusted anchor, use rebaseline")
+            if not entries:
+                return _refuse("the new anchor has no line for this log")
+            old_all = [e for s_ in old_segs for e in s_]
+            if entries != old_all[:len(entries)]:       # a copy made earlier is a prefix of the old file
+                return _refuse("the new anchor does not match the old one for this log (not a "
+                               "faithful copy); use rebaseline")
+            try:
+                eng = Engine(a.log)
+            except OSError as e:
+                return _fail(f"engine unavailable: {e}")
+            eng.restore(bs, wf)
+            failed = bool(eng.record({"kind": "REBIND", "by": who, "reason": why,
+                                      "old": bound, "new": new}))
+            head = None if failed else _head_line(eng, a.log, a.anchor)
+            failed = head is None
+            _save(eng, a.state, bound if failed else new)
+    except StateError as e:
+        return _fail(str(e))
+    print(f"state {eng.bs.state.value}")
+    if failed:
+        print(f"error: audit or anchor write failed; still bound to {bound}", file=sys.stderr)
+        return EXIT_REFUSE
+    print(head)
+    return EXIT_ALLOW
+
+
 def cmd_verify(a) -> int:
     try:
         ok, msg = audit.verify_chain(a.log, a.expect_head)
         if ok and a.anchor is not None:
-            entries = audit.anchor_read(a.anchor, a.log, missing_ok=False)
-            if not entries:
-                ok, msg = False, "anchor file has no line for this log"
-            else:
-                ok, msg = audit.check_records(a.log, dict(entries))
-                msg = f"{msg}; anchor lines: {len(entries)}" if ok else msg
+            segs = audit.anchor_segments(a.anchor, a.log, missing_ok=False)
+            ok, msg = audit.check_segments(a.log, segs)
+            msg = f"{msg}; anchor lines: {sum(map(len, segs))}" if ok else msg
     except (OSError, audit.AuditWriteError, audit.AnchorError, ValueError) as e:
         return _fail(str(e))
     print(msg)
@@ -382,11 +534,25 @@ def main(argv=None) -> int:
     v.add_argument("--log", required=True)
     v.add_argument("--expect-head")
     v.add_argument("--anchor")
+    b = sub.add_parser("rebaseline")
+    b.add_argument("--log", required=True)
+    b.add_argument("--state", required=True)
+    b.add_argument("--anchor", required=True)
+    b.add_argument("--by", required=True)
+    b.add_argument("--reason", required=True)
+    b.add_argument("--confirm-history-lost", action="store_true")
+    d = sub.add_parser("rebind")
+    d.add_argument("--log", required=True)
+    d.add_argument("--state", required=True)
+    d.add_argument("--anchor", required=True)
+    d.add_argument("--by", required=True)
+    d.add_argument("--reason", required=True)
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
         return int(e.code or 0)
-    return {"run": cmd_run, "ack": cmd_ack, "verify": cmd_verify}[a.cmd](a)
+    return {"run": cmd_run, "ack": cmd_ack, "verify": cmd_verify,
+            "rebaseline": cmd_rebaseline, "rebind": cmd_rebind}[a.cmd](a)
 
 
 if __name__ == "__main__":

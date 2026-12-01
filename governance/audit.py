@@ -319,12 +319,16 @@ class AnchorError(Exception):
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 
 
-def anchor_append(path: str, seq: int, head_hash: str, log: str) -> None:
+def anchor_append(path: str, seq: int, head_hash: str, log: str, prev=None) -> None:
     """Append one JSON line {"seq","head","log"} (log = real absolute path). O_APPEND + flock +
     fsync (and the directory for a new file). A short write, or a file whose last byte is not
-    0x0A, is an AuditWriteError."""
-    line = json.dumps({"seq": seq, "head": head_hash, "log": os.path.realpath(log)},
-                      sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+    0x0A, is an AuditWriteError. `prev` = (seq, head) of the last line for this log makes it a
+    rebaseline line: {"rebaseline":true,"prev":{"seq","head"}} added (the only line that may go
+    back in seq, see anchor_read)."""
+    d = {"seq": seq, "head": head_hash, "log": os.path.realpath(log)}
+    if prev is not None:
+        d["rebaseline"], d["prev"] = True, {"seq": prev[0], "head": prev[1]}
+    line = json.dumps(d, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
     try:
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
     except OSError as e:
@@ -349,40 +353,110 @@ def anchor_append(path: str, seq: int, head_hash: str, log: str) -> None:
             os.close(fd)
 
 
-def anchor_read(path: str, log: str, missing_ok: bool = True):
-    """[(seq, head), ...] for this log, in file order. EVERY line of the file must be valid
-    (also lines for other logs), and for this log seq must not go backwards nor change head at
-    the same seq; otherwise AnchorError. A missing file is [] if missing_ok, else AnchorError."""
+def _anchor_parse(path: str, log: str, missing_ok: bool):
+    """(entries, starts): entries = [(seq, head), ...] for this log in file order; starts = indexes
+    in `entries` of the rebaseline lines. EVERY line of the file must be valid (also lines for
+    other logs). For this log seq must not go backwards nor change head at the same seq, EXCEPT on
+    a rebaseline line, which must carry {"rebaseline":true,"prev":{"seq","head"}} equal to the
+    last line for this log (so it cannot be the first one); else AnchorError."""
     key = os.path.realpath(log)
     try:
         with open(path, "rb") as f:
             raw = f.read()
     except FileNotFoundError:
         if missing_ok:
-            return []
+            return [], []
         raise AnchorError("anchor file not found") from None
     except OSError as e:
         raise AnchorError(f"anchor unreadable: {e}") from e
     if raw and not raw.endswith(b"\n"):
         raise AnchorError("anchor torn: last line has no 0x0A")
-    out = []
+    out, starts = [], []
     for n, line in enumerate(raw.split(b"\n")[:-1], 1):
         try:
             if b"\r" in line:
                 raise ValueError("0x0D byte")
             d = json.loads(line.decode("utf-8"), object_pairs_hook=_no_dups, parse_constant=_reject_constant)
-            if (not isinstance(d, dict) or set(d) != {"seq", "head", "log"} or type(d["seq"]) is not int
-                    or d["seq"] < 0 or type(d["head"]) is not str or not _HEX64.match(d["head"])
-                    or type(d["log"]) is not str):
+            rb = isinstance(d, dict) and set(d) == {"seq", "head", "log", "rebaseline", "prev"}
+            if (not isinstance(d, dict) or not (rb or set(d) == {"seq", "head", "log"})
+                    or type(d["seq"]) is not int or d["seq"] < 0 or type(d["head"]) is not str
+                    or not _HEX64.match(d["head"]) or type(d["log"]) is not str):
                 raise ValueError("wrong shape")
+            if rb:
+                p = d["prev"]
+                if (d["rebaseline"] is not True or not isinstance(p, dict) or set(p) != {"seq", "head"}
+                        or type(p["seq"]) is not int or p["seq"] < 0 or type(p["head"]) is not str
+                        or not _HEX64.match(p["head"])):
+                    raise ValueError("wrong shape")
         except (ValueError, RecursionError) as e:
             raise AnchorError(f"anchor line {n}: {e}") from e
         if d["log"] != key:
             continue
-        if out and (d["seq"] < out[-1][0] or (d["seq"] == out[-1][0] and d["head"] != out[-1][1])):
+        if rb:
+            if not out or out[-1] != (d["prev"]["seq"], d["prev"]["head"]):
+                raise AnchorError(f"anchor line {n}: rebaseline prev is not the last line for this log")
+            starts.append(len(out))
+        elif out and (d["seq"] < out[-1][0] or (d["seq"] == out[-1][0] and d["head"] != out[-1][1])):
             raise AnchorError(f"anchor line {n}: seq goes backwards or head changes at the same seq")
         out.append((d["seq"], d["head"]))
-    return out
+    return out, starts
+
+
+def anchor_read(path: str, log: str, missing_ok: bool = True):
+    """[(seq, head), ...] for this log, in file order (see _anchor_parse for the rules). A missing
+    file is [] if missing_ok, else AnchorError."""
+    return _anchor_parse(path, log, missing_ok)[0]
+
+
+def anchor_segments(path: str, log: str, missing_ok: bool = True):
+    """The lines of anchor_read split at every rebaseline line: one list per log "life"."""
+    out, starts = _anchor_parse(path, log, missing_ok)
+    cut = [0] + starts + [len(out)]
+    return [out[a:b] for a, b in zip(cut, cut[1:])] if out else []
+
+
+def check_segments(log: str, segs):
+    """(ok, message). The last segment must match LOG (check_records). Every earlier segment is
+    reached through the REBASELINE record (record 0) of the next one, which must match the anchor
+    (prev_anchor = last line of the earlier segment) and name the old log: if old_log is not null
+    the file must exist with exactly the recorded sha256, else FAIL (the evidence was deleted or
+    edited). The earlier anchor lines are NOT compared with the old log: rebaseline is only allowed
+    when the old log no longer matches its last anchor line, so that comparison would always fail.
+    old_log null = no log existed at the rebaseline: that segment cannot be checked, and the
+    message says so."""
+    if not segs:
+        return False, "anchor file has no line for this log"
+    ok, msg = check_records(log, dict(segs[-1]))
+    if not ok:
+        return False, f"segment {len(segs) - 1}: {msg}" if len(segs) > 1 else msg
+    cur = log
+    for j in range(len(segs) - 1, 0, -1):
+        try:
+            with open(cur, "rb") as f:
+                body, _ = split_line(f.readline())
+            ev = parse_body(body)["event"]
+            seq, head_ = segs[j - 1][-1]
+            if ev["kind"] != "REBASELINE" or ev["prev_anchor"] != {"seq": seq, "head": head_}:
+                raise ValueError("record 0 is not the REBASELINE that matches the anchor")
+            name, sha = ev["old_log"], ev["old_log_sha256"]
+            if name is None:
+                if sha is not None:
+                    raise ValueError("old_log null but old_log_sha256 set")
+                return True, (f"{msg}; {len(segs)} segments; segments 0..{j - 1} not verifiable: "
+                              "no old log existed at the rebaseline")
+            if type(name) is not str or not name or os.path.basename(name) != name:
+                raise ValueError("old_log is not a plain file name")
+            old = os.path.join(os.path.dirname(os.path.abspath(cur)), name)
+            h = hashlib.sha256()
+            with open(old, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            if h.hexdigest() != sha:
+                raise ValueError(f"{name} does not match old_log_sha256")
+        except (ValueError, KeyError, TypeError, OSError, RecursionError) as e:
+            return False, f"segment {j}: cannot follow the rebaseline to the old log: {e}"
+        cur = old
+    return True, msg if len(segs) == 1 else f"{msg}; {len(segs)} segments"
 
 
 def main(argv=None) -> int:
