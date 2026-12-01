@@ -103,7 +103,43 @@ What this shows, and no more:
    unbind/rebind command is `rebind`, added by task 10 (below).
 
 Residuals of T11 (unchanged): the same user can delete log, state and anchor together and get a
-fresh NORMAL; the anchor is local until committed and pushed (off-machine anchoring is open).
+fresh NORMAL; the anchor is local until pushed off the machine (section 1.5).
+
+### 1.5 Off-machine anchor copy (`scripts/anchor_push.sh`, 2026-12-02)
+One-time setup (owner, `gh` logged in):
+```bash
+gh repo create quantart61-ux/paranoid-anchors --public --add-readme \
+  --description "Off-machine anchors (append-only hash heads) for paranoid-audit-infra audit logs"
+gh api -X POST repos/quantart61-ux/paranoid-anchors/rulesets --input - <<'JSON'
+{"name":"protect-main","target":"branch","enforcement":"active",
+ "conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},
+ "rules":[{"type":"deletion"},{"type":"non_fast_forward"}]}
+JSON
+gh repo clone quantart61-ux/paranoid-anchors ~/paranoid-anchors
+curl -s https://api.github.com/repos/quantart61-ux/paranoid-anchors/rules/branches/main \
+  | python3 -c 'import sys,json; print([r["type"] for r in json.load(sys.stdin)])'   # ['deletion', 'non_fast_forward']
+```
+Why public: GitHub does not enforce rulesets on private repos of a free account, so a private copy
+could be force-pushed away. The copy holds only `seq`, hashes and the log's local path.
+
+Use, after `risk_cli run`/`ack`/`rebaseline` (or from a scheduler):
+```bash
+scripts/anchor_push.sh /path/to/anchor.jsonl            # 0 pushed / up to date, 3 ALERT, 20 git failure
+scripts/anchor_push.sh /path/to/anchor.jsonl --check    # compare only, never pushes
+```
+The copy is `anchors/<16 hex of sha256(real path)>.jsonl`. The script pulls first, then requires the
+pushed copy to be a byte prefix of the local file; otherwise (edited, removed, rewritten, emptied or
+missing local file) it prints `ALERT` and pushes nothing, so the remote keeps the evidence. `rebaseline`
+only appends lines, so it stays an extension. After `rebind` the new anchor file gets its own copy.
+
+Tests: `tests/unit/test_anchor_push.py` (11, local bare repo with `receive.denyNonFastForwards`):
+first push, growth, no-op when up to date, 4 kinds of tampering, deleted anchor, `--check`, a local
+clone rewound by the attacker (still caught: pull first), remote refusing the push (exit 20).
+Mutations, each red: no prefix comparison (6 failed), no pull (1), missing anchor not an alert (1),
+`--check` pushing (1).
+
+Not covered: lines written after the last push; the script is not run automatically (owner or a
+scheduler); a compromise of the GitHub account itself.
 
 ## 2. G2: judge mode of the Zone B launcher
 

@@ -79,7 +79,7 @@ Every OPEN item needs a test before it can become MITIGATED.
    model name are all refused.
    DONE 2026-12-01 (`infra/test_ollama_bridge.sh`, 12 probes).
 4. T12, T13, T14: audit format v2 (plan step 3). DONE 2026-12-01 (`da080c9`).
-5. T11: automatic head anchoring (plan step 6). DONE 2026-12-01 (`046457f`, local anchor only; off-machine = commit and push the anchor file).
+5. T11: automatic head anchoring (plan step 6). DONE 2026-12-01 (`046457f`, local anchor). Off-machine copy DONE 2026-12-02: `scripts/anchor_push.sh` to `quantart61-ux/paranoid-anchors` (no deletion, no force push); tampering with or deleting the local anchor after a push is an ALERT. Window: lines not yet pushed.
 6. T7: read-only mounts in judge mode covering everything `check.sh` runs or reads
    (plan step 7). DONE 2026-12-01 (`0204069`, `infra/test_zone_b_judge_mode.sh`); residuals in T7.
 
