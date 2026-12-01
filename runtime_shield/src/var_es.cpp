@@ -21,7 +21,10 @@ int32_t var_es(const double* losses, uint64_t n, double alpha,
     const double raw = alpha * dn;
     const double nearest = std::nearbyint(raw);
     uint64_t k;
-    if (std::fabs(raw - nearest) <= 1e-9 * dn) k = static_cast<uint64_t>(nearest);  // absorb rounding noise
+    // Absorb only real rounding noise: alpha's decimal representation (<=0.5 ulp) plus the
+    // product rounding (<=0.5 ulp) is ~1-2 ulps of raw; 4 ulps gives margin. Must not grow with n.
+    const double ulp_raw = std::nextafter(raw, HUGE_VAL) - raw;
+    if (std::fabs(raw - nearest) <= 4.0 * ulp_raw) k = static_cast<uint64_t>(nearest);
     else k = static_cast<uint64_t>(std::ceil(raw));
     if (k < 1) k = 1;
     if (k > n) k = n;
