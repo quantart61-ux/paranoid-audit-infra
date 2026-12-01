@@ -159,6 +159,16 @@ def build(dest: pathlib.Path) -> dict:
     append_raw(p, b'{"kind":"B","n":9223372036854775808}')
     reject("int_above_2p63.jsonl", 2, "event integer 2^63 is outside the signed 64-bit range",
            "64-bit")
+
+    # 12-13. float literal that overflows the double range (float("1e999") is inf); hand-made,
+    # hash correct, so the rejection must come from the number parser and not from the hash
+    for name, lit in (("float_overflow_literal.jsonl", b"1e999"),
+                      ("float_overflow_negative.jsonl", b"-1e999")):
+        p = new_file(dest, name)
+        audit.append(p, {"kind": "A"})
+        append_raw(p, b'{"kind":"B","n":' + lit + b"}")
+        reject(name, 2, "event float literal %s overflows the double range" % lit.decode(),
+               "float out of range")
     return cases
 
 

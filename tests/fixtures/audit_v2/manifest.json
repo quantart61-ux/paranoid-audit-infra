@@ -24,6 +24,18 @@
       "python_message_contains": "duplicate key",
       "reason": "key \"x\" twice inside event.a.b"
     },
+    "float_overflow_literal.jsonl": {
+      "expect": "REJECT",
+      "line": 2,
+      "python_message_contains": "float out of range",
+      "reason": "event float literal 1e999 overflows the double range"
+    },
+    "float_overflow_negative.jsonl": {
+      "expect": "REJECT",
+      "line": 2,
+      "python_message_contains": "float out of range",
+      "reason": "event float literal -1e999 overflows the double range"
+    },
     "floats_edge.jsonl": {
       "expect": "ACCEPT",
       "reason": "-0.0, 1e308, 5e-324 round-trip as valid floats"

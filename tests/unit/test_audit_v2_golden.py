@@ -21,7 +21,7 @@ def test_manifest_lists_exactly_the_fixture_files():
     files = _load()
     on_disk = {p.name for p in FIX.glob("*.jsonl")}
     assert on_disk == set(files), (on_disk ^ set(files))
-    assert len(files) == 11
+    assert len(files) == 13
 
 
 @pytest.mark.parametrize("name", sorted(_load()) if MANIFEST.is_file() else ["<missing manifest>"])
