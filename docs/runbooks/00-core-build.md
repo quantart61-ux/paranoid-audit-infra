@@ -173,15 +173,30 @@ A free cloud model in Zone B got a task; `infra/judge.sh` decided.
 The judge itself was later found unsafe (T6, an agent-written `.git/config` runs on the host) and
 was rewritten: runbook 02.
 
-### Rebuild gap found while writing this runbook
-`infra/zone_b_run.sh` needs the tag `zone-b-bug-baseline` (case study 8 also names `zone-b-baseline`
-and `zone-b-baseline-b`), and Task B's prompt file `infra/tasks/task_b.md` is not on `main` (only
-`task_a.md`). The GitHub repo had NO tags on 2026-12-02, so the experiment cannot be re-run from the
-repo alone. Owner step:
+### Rebuild gap found while writing this runbook, closed the same night
+`infra/zone_b_run.sh` needs the tag `zone-b-bug-baseline`; case study 8 also names `zone-b-baseline`
+and `zone-b-baseline-b`. On 2026-12-02 the GitHub repo had NO tags, and Task B's prompt file
+`infra/tasks/task_b.md` is not on `main`, so the experiment could not be re-run from the repo alone.
+The owner pushed the tags (2026-12-02):
 ```bash
-git tag -l                          # list the tags on the owner's machine
-git push origin --tags              # tags are not covered by the branch ruleset; this only adds them
-git ls-remote --tags origin         # now listed on GitHub
+git push origin --tags
+git ls-remote --tags origin
+# ab5e7daa16eee504da1e13a8c7f6e32524a3f81e  refs/tags/zone-b-baseline
+# 0830e3eacb5f8264ffecf9a4fd314721affcdfa6  refs/tags/zone-b-baseline-b
+# 9547b126f5edb8f30967df1dda33935a97af9bbc  refs/tags/zone-b-bug-baseline
+```
+`zone-b-bug-baseline` points to `9547b12` ("chore: inject Neumaier branch bug and task B"), which is on
+no branch and contains `infra/tasks/task_b.md`; `zone_b_run.sh` takes the copy from that tag, so the
+prompt file comes with it. Tags are not covered by the branch ruleset `protect-main`, so a second ruleset protects every tag
+from deletion and from being moved:
+```bash
+gh api -X POST repos/quantart61-ux/paranoid-audit-infra/rulesets --input - <<'JSON'
+{"name":"protect-tags","target":"tag","enforcement":"active",
+ "conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},
+ "rules":[{"type":"deletion"},{"type":"non_fast_forward"},{"type":"update"}]}
+JSON
+gh api repos/quantart61-ux/paranoid-audit-infra/rulesets --jq '.[] | [.name, .target, .enforcement] | @tsv'
+# expected: protect-main  branch  active  /  protect-tags  tag  active
 ```
 
 ## 11. What to read next
