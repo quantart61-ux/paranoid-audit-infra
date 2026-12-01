@@ -34,4 +34,8 @@ if [ "$cur" = main ]; then "${G[@]}" switch -c "$BR"; fi   # only after every ch
 "${G[@]}" add -A
 "${G[@]}" commit -q -m "$MSG"
 "${G[@]}" push -q -u origin "$BR"
-gh pr create --fill --base main --head "$BR"
+if url=$(gh pr view "$BR" --json url -q .url 2>/dev/null) && [ -n "$url" ]; then
+  echo "ship: pushed to the existing pull request: $url"
+else
+  gh pr create --fill --base main --head "$BR"
+fi

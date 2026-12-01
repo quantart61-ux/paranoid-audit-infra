@@ -20,7 +20,7 @@ CNT="$TMPB/claude-stopcheck-$SID"      # counted attempts; $CNT.tree .blocks .ou
 GREEN="$TMPB/claude-lastgreen-$KEY"
 LOG="$HOME/.claude/stop_check.log"
 MAX_ATTEMPTS=3
-HARD_CAP=10
+HARD_CAP=6   # below Claude Code's own cap (it overrode the hook after 9 blocks, 2026-12-02), so our give-up message is shown
 
 G="git -C $PROJ -c core.fsmonitor= -c core.hooksPath=/dev/null --no-pager"
 

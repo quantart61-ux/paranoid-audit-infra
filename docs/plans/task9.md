@@ -112,3 +112,10 @@ RED (`rc=0`).
 New sha256: proposed hook `a1281bbd51f69b4abcb3e228c89eb517a0e1088666c91b62de113abc54cff20c`;
 test `09e4b930dd5ddf7f976e7a6fa3248bc46acfdebc36fad04d7cedcdbecb12705b`.
 Owner install step: as above, with these hashes; expect `passed=13 failed=0`.
+
+## Follow-up (2026-12-02): HARD_CAP 10 -> 6
+Seen in a live session (task 10 review): Claude Code itself ended the turn after 9 consecutive Stop-hook
+blocks ("A hook blocked the turn from ending 9 consecutive times — overriding"), so the hook's own hard cap
+of 10 was never reached and its give-up `systemMessage` was never shown. The counting of unchanged trees
+worked as designed in that session ("not counted: tree unchanged ...; block 9/10"). HARD_CAP is now 6, below
+Claude Code's cap. Still not verified: that the `systemMessage` is displayed (next time the hook gives up).
