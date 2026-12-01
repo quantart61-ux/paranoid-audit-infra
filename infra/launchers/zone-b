@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
-PROJ="${ZONE_B_PROJ:-$HOME/projects/paranoid-audit-infra}"
+REPO="$HOME/projects/paranoid-audit-infra"
+PROJ="${ZONE_B_PROJ:-$REPO}"
+VENV="$REPO/.venv"   # T6(d): the real .venv, always read-only inside Zone B
 MASK=()
 [ -n "${ZONE_B_PROJ:-}" ] && MASK=(--tmpfs "$HOME/projects") || true
 if [ $# -eq 0 ]; then set -- opencode; fi
+# .venv is mounted at its real path too: its script shebangs (e.g. bin/pytest) point there,
+# and that path is hidden by the $HOME/projects mask in run-copy mode.
 exec bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
   --unshare-pid --die-with-parent \
   --tmpfs /mnt/c --tmpfs "$HOME/vault_private" --tmpfs "$HOME/.vault_opencode" --tmpfs "$HOME/.ssh" "${MASK[@]}" \
   --bind "$PROJ" "$PROJ" \
+  --ro-bind "$VENV" "$VENV" \
+  --ro-bind "$VENV" "$PROJ/.venv" \
   --bind "$HOME/.config/opencode" "$HOME/.config/opencode" \
   --bind "$HOME/.local/share/opencode" "$HOME/.local/share/opencode" \
   --bind "$HOME/.local/state/opencode" "$HOME/.local/state/opencode" \
