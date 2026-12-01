@@ -85,3 +85,36 @@ new one is ok.
 - Symlinked L: `os.link` links the symlink itself; not tested.
 - Hardlinks unsupported on the filesystem: `rebaseline` would fail with exit 20; not tested.
 - Anchor file or log on another filesystem / NFS: not tested.
+
+## Review fixes (2026-12-01, same branch; reviewer showed both by running)
+1. `rebind` bypass: truncate L, forge a NEW anchor for the cut L, `rebind` exit 0, then a plain `ack`
+   recovered. Fix: `rebind` needs the OLD (bound) anchor readable, L to pass `check_segments` against
+   it, and NEW's lines for L to be a PREFIX of OLD's lines for L (the instruction said "equal"; a prefix
+   keeps the existing `test_a_stale_copy_of_the_anchor_is_enough_when_the_log_only_grew` valid and is
+   no weaker: L must pass OLD in full anyway). Else exit 2, nothing written, error says `rebaseline`.
+2. Bound STATE, cut L, delete the anchor: `run` exit 0, verify ok. Fix: `_anchor_check(required=True)`
+   when STATE was already bound: missing file or no line for L = ANCHOR_UNUSABLE (TRIPPED, exit 20 for
+   run and ack). Side effect found by the old suite: a first run whose anchor write failed left STATE
+   bound with no anchor line (then `ack` was refused); the binding is now saved only once the anchor
+   file has a line for L (`_bind_if_anchored`).
+Tests (new file `tests/unit/test_risk_cli_task10_review.py`, 7: 6 red before the fix, 1 control green):
+forged NEW for cut log; OLD missing; NEW older line altered; bound+missing after cut; bound+missing blocks
+ack; bound+anchor with no line for L; unbound+missing is still "no anchor yet".
+Mutations (script in scratchpad, each restored, `cmp` ok): 10 single mutations, 7 red. Survivors R3 (OLD
+missing tolerated), R4 (OLD with no line tolerated), M1 (missing tolerated when bound) are masked by a
+second layer (empty OLD segments fail the prefix check; empty entries fail `not entries`): equivalent
+alone. Both layers broken together (C1, C2): red (`test_rebind_refuses_when_the_old_anchor_is_missing`,
+`test_bound_state_missing_anchor_after_cut_is_tripped`).
+Conflicts with two EXISTING tests (protected, not edited, owner decision needed):
+`test_risk_cli_rebind.py::test_only_the_last_line_of_new_is_compared` (asserts the behaviour fix 1 removes)
+and `test_risk_cli_rebaseline.py::test_refused_when_the_anchor_has_no_line_for_this_log` (expects "use ack";
+with fix 2 that state is ANCHOR_UNUSABLE, ack would be refused).
+
+### Two existing task-10 tests changed (owner approved 2026-12-01: both files are added by this PR, not on origin/main)
+- `test_risk_cli_rebind.py::test_only_the_last_line_of_new_is_compared` -> renamed
+  `test_an_edited_older_line_of_new_is_refused_as_not_a_faithful_copy`, inverted: exit 2, "not a faithful
+  copy", nothing written. Reason: fix 1 requires NEW to be a prefix of OLD; the old test asserted the bypass.
+- `test_risk_cli_rebaseline.py::test_refused_when_the_anchor_has_no_line_for_this_log`: still exit 2 and
+  nothing written; message now "anchor unusable ... no line for this log" instead of "use ack". It is the
+  BOUND case (`mismatch` binds STATE); the unbound case stays "no anchor yet" (control test in
+  `test_risk_cli_task10_review.py`). Reason: fix 2; `ack` would be refused there.

@@ -229,10 +229,12 @@ def test_refused_when_the_anchor_file_is_unusable(capsys, env):
 
 def test_refused_when_the_anchor_has_no_line_for_this_log(capsys, env):
     mismatch(capsys, env)
-    env.anchor.write_bytes(b"")                                  # nothing anchored: check passes
+    # BOUND case: `mismatch` ran with --anchor, so STATE is bound; an anchor with no line for this
+    # log is then ANCHOR_UNUSABLE (review fix), not "nothing anchored yet" (that is the unbound case)
+    env.anchor.write_bytes(b"")
     before = snap(env)
     rc, _, err = rebase(capsys, env)
-    assert rc == 2 and "use ack" in err and snap(env) == before
+    assert rc == 2 and "anchor unusable" in err and "no line for this log" in err and snap(env) == before
 
 
 # ---- write failures: exit 20, TRIPPED ----------------------------------------------------------

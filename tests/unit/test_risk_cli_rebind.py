@@ -165,16 +165,17 @@ def test_refused_when_the_log_does_not_match_the_last_line_of_new(capsys, env):
     assert rc == 2 and "does not match" in err and snap(env) == before
 
 
-def test_only_the_last_line_of_new_is_compared(capsys, env):
+def test_an_edited_older_line_of_new_is_refused_as_not_a_faithful_copy(capsys, env):
     ready(capsys, env)
     ls = env.new.read_bytes().splitlines(keepends=True)
     d = json.loads(ls[0])
-    d["head"] = "f" * 64                                         # an older line: not what rebind checks
+    d["head"] = "f" * 64                                         # an older line of NEW now differs from OLD
     ls[0] = json.dumps(d, sort_keys=True, separators=(",", ":")).encode() + b"\n"
     env.new.write_bytes(b"".join(ls))
-    # an older line that was edited is a different matter for `verify`; rebind follows the spec
+    # review fix: NEW must be a faithful copy (prefix) of OLD for this log
+    before = snap(env)
     rc, _, err = rebind(capsys, env)
-    assert rc == 0, err
+    assert rc == 2 and "not a faithful copy" in err and snap(env) == before
 
 
 def test_refused_when_new_is_longer_than_the_log(capsys, env):
