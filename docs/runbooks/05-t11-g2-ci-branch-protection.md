@@ -15,6 +15,8 @@ created with `mktemp -d` under the session's temp dir, outside the repo.
 python -m governance.risk_cli run    --losses FILE|- --alpha A --log LOG [--state STATE] [--anchor ANCHOR]
 python -m governance.risk_cli ack    --log LOG --state STATE --by NAME [--anchor ANCHOR]
 python -m governance.risk_cli verify --log LOG [--expect-head HASH] [--anchor ANCHOR]
+python -m governance.risk_cli rebaseline --log LOG --state STATE --anchor ANCHOR --by NAME --reason TEXT --confirm-history-lost   # task 10
+python -m governance.risk_cli rebind     --log LOG --state STATE --anchor NEW_ANCHOR --by NAME --reason TEXT                      # task 10
 ```
 The anchor file is JSON Lines, one `{"head","log","seq"}` per line (`log` = real absolute path,
 so one file can hold several logs). `audit.anchor_append` opens it `O_APPEND`, mode 0600, takes
@@ -41,6 +43,8 @@ What `--anchor` changes (from `governance/risk_cli.py`):
 | `run` | ALLOW | DEGRADE (cap exposure) | TRIPPED, RECOVERY_PENDING, REFUSE, anchor mismatch or unusable, any failure to write log, state or anchor, kernel not loadable | bad `--alpha`, unreadable losses, STATE is bound to another anchor or --anchor missing (task 7), nothing written |
 | `ack` | acknowledged; prints `state` and `head` | not used | anchor mismatch or unusable (prints `state`, writes nothing new except the mismatch record), audit or anchor write failed, state file error | state is not TRIPPED ("nothing done"), empty `--by`, STATE is bound to another anchor or --anchor missing (task 7), nothing written |
 | `verify` | chain (and anchors) ok | not used | verification failed, or an I/O or anchor error | bad invocation |
+| `rebaseline` | done; prints `head` | not used | a write failed (log move, new record, anchor line, state) | refused: no `--confirm-history-lost`, empty `--by`/`--reason`, STATE missing/unusable/not TRIPPED/bound elsewhere, anchor check passes (use `ack`), anchor unusable; nothing written |
+| `rebind` | done; prints `state` and `head` | not used | REBIND record, anchor line or state write failed (STATE stays bound to the old anchor, TRIPPED) | refused: empty `--by`/`--reason`, STATE missing/unusable/not bound, NEW is the bound anchor, NEW unusable or without a line for this log, log does not match it; nothing written |
 
 ### 1.3 What the tests prove (`tests/unit/test_risk_cli_anchor.py`, `test_audit_anchor.py`, `test_audit_has_record.py`)
 Documented in `docs/plans/task6.md`: 67 tests, 26 mutations each turned red. Not re-run one by
@@ -85,9 +89,9 @@ What this shows, and no more:
    and `RUN` records) are gone with it. After `ack` the state is RECOVERY_PENDING, not NORMAL;
    how the breaker leaves RECOVERY_PENDING (`governance/breaker.py`) was not examined for this
    runbook, and a second `run` here still gave exit 20.
-3. OPEN ITEM, no recovery path in the code if no copy of the original log exists: there is no
-   command to re-baseline, shorten or remove anchor lines, and `anchor_read` rejects a `seq` that
-   goes backwards. Editing the anchor file by hand is not a code path and was not tried.
+3. WAS an open item (no recovery path if no copy of the original log exists); FIXED by task 10
+   (`docs/plans/task10.md`): `rebaseline`, below. The old text: there was no command to re-baseline,
+   and `anchor_read` rejected a `seq` that goes backwards.
 4. OPEN ITEM, found by running (before the clean run above): `ack` WITHOUT `--anchor` on the
    same cut log returned `state RECOVERY_PENDING`, exit 0, and wrote to the damaged log. The anchor
    is enforced only when `--anchor` is passed on that call. No test or mutation covers this
@@ -95,8 +99,8 @@ What this shows, and no more:
    is the owner's decision.
    FIXED by task 7 (`docs/plans/task7.md`): STATE now records the anchor's real path; `run`/`ack`
    without that anchor exit 2 and write nothing (this paragraph is the history of the finding).
-   New residual: editing, corrupting or deleting STATE removes the binding. No unbind/rebind
-   command exists (open item, owner procedure to be decided).
+   New residual: editing, corrupting or deleting STATE removes the binding. The missing
+   unbind/rebind command is `rebind`, added by task 10 (below).
 
 Residuals of T11 (unchanged): the same user can delete log, state and anchor together and get a
 fresh NORMAL; the anchor is local until committed and pushed (off-machine anchoring is open).
@@ -228,4 +232,43 @@ curl -s "https://api.github.com/repos/quantart61-ux/paranoid-audit-infra/commits
 ## 6. What is left
 See `docs/STATUS_AND_PLAN.md` section 3b: Stop hook weaknesses; fixture for `1e999`; pin
 `actions/checkout`; off-machine anchoring; recovery after an anchor mismatch; `ack` without
-`--anchor`.
+`--anchor`. (Recovery and `ack` without `--anchor` are done: tasks 7 and 10.)
+
+#### 1.4.1 Recovery without a copy of the log: `rebaseline` (task 10)
+Run here (scratch dir `D`, the real CLI, `rc` = exit code; `ack` fails first, then the rebaseline):
+```
+(two anchored runs, last line of D/log cut, a third run)  -> state TRIPPED
+$ risk_cli ack --by owner --log D/log --state D/st --anchor D/anc
+error: log does not match the anchor at seq 1: seq 1: entry_hash differs from the anchor; refusing   rc 20
+$ risk_cli rebaseline --log D/log --state D/st --anchor D/anc --by owner --reason "tail lost"
+error: --confirm-history-lost is required: the old log leaves the anchored chain; nothing done       rc 2
+$ risk_cli rebaseline ... --confirm-history-lost
+head 0 b0da0648...                                                                                    rc 0
+(D now holds: log, log.rebaseline-20261201T173212Z-1, anc, st)
+$ risk_cli run ...        -> action NO_NEW_EXPOSURE (still TRIPPED)
+$ risk_cli ack --by owner --log D/log --state D/st --anchor D/anc
+state RECOVERY_PENDING / head 2 0d063ec4...                                                           rc 0
+$ risk_cli verify --log D/log --anchor D/anc
+ok, 3 anchored records; 2 segments; anchor lines: 5                                                   rc 0
+$ risk_cli rebaseline ... --confirm-history-lost      (state is now RECOVERY_PENDING)
+error: state is RECOVERY_PENDING, not TRIPPED; nothing done                                           rc 2
+```
+What this means for the owner: the history in the old log is NOT lost from disk, but it is no longer
+part of the anchored chain. The new log says so in its first record (REBASELINE: who, why, the last
+anchor line before, the old file name and its sha256). `verify --anchor` fails if that old file is later
+deleted or changed. It does not re-prove the old records: the old log did not match its anchor, that is
+why you rebaselined. Do it only after you have looked at the old log and decided to accept the loss.
+
+#### 1.4.2 Moving the anchor file: `rebind` (task 10)
+Copy the anchor file first (NEW must already hold the last line for this log), then:
+```
+$ cp D/anc D/anc2
+$ risk_cli rebind --log D/log --state D/st --anchor D/anc2 --by owner --reason "moved anchor"
+state RECOVERY_PENDING / head 3 d255df97...                                                           rc 0
+$ risk_cli run ... --anchor D/anc
+error: STATE is bound to anchor D/anc2; got D/anc; nothing done                                       (exit 2)
+$ risk_cli verify --log D/log --anchor D/anc2
+ok, 4 anchored records; 2 segments; anchor lines: 6                                                   rc 0
+```
+(Run here; the exit code of the `run` line was lost to a pipe in my command, the 2 comes from the tests
+`test_after_rebind_the_new_anchor_is_enforced_and_the_old_one_refused`.)

@@ -9,7 +9,7 @@ verified is marked so. Update this file in the same commit that changes the stat
 | Area | State | Evidence |
 |---|---|---|
 | C++ kernels (`welford`, `neumaier`, `var_es`) | Done; flat `extern "C"`, `noexcept`, status codes 0/1/2/4/5 | `./check.sh` |
-| Tests | 454 passing in release and ASan+UBSan (2026-12-01, after task 7; see `docs/plans/task7.md`) | `./check.sh` |
+| Tests | 536 passing in release and ASan+UBSan (after task 10, run here; the tree had 456 before it; see `docs/plans/task10.md`) | `./check.sh` |
 | Zero-allocation check | Done | `alloc.sh` (run by `check.sh`) |
 | ABI fuzzing | 14 tests; found and fixed 2 real bugs | `tests/unit/test_fuzz_abi.py`, case study 2 |
 | Breaker (4 states, injected clock) | Done as a library | `tests/unit/test_breaker.py` |
@@ -147,10 +147,10 @@ this file. One step per commit or small group of commits.
 - Fixture for an overflowing float literal such as `1e999`: generator DONE 2026-12-01 (`float_overflow_literal`, `float_overflow_negative`; mutation `parse_float=float` goes red on exactly these two in a scratch copy, `docs/plans/task8.md`). Owner step DONE 2026-12-01: the 2 fixtures and the new manifest are in `tests/fixtures/audit_v2/` (13 files; the 11 old ones checked byte-identical with `cmp` before copying), count changed to 13 in both copies of the golden test.
 - DONE 2026-12-01: `actions/checkout` pinned to `11d5960a326750d5838078e36cf38b85af677262` (`v4.4.0`, from `git ls-remote https://github.com/actions/checkout`) in `.github/workflows/check.yml`. Upgrading to a newer major is a separate task.
 - Off-machine anchoring: the anchor file is local; the same user can delete log, state and anchor together (T11 residual).
-- Recovery after an anchor mismatch: the code has no re-baseline or repair command. Only a restored original log clears it (shown); if no such copy exists there is no path (runbook 05 section 1.4).
+- DONE (task 10, `docs/plans/task10.md`, owner decision option A): recovery after an anchor mismatch without a copy of the log: `risk_cli rebaseline ... --confirm-history-lost` (old log moved aside, never deleted; new log starts with a REBASELINE record; the anchor file gets a `rebaseline` line, the only line allowed to go back in seq; STATE stays TRIPPED, a normal `ack` follows). `verify --anchor` follows the chain of rebaselines and FAILS if a recorded old log is missing or its sha256 differs. Runbook 05 section 1.4.1.
 - FIXED 2026-12-01 (task 7, `docs/plans/task7.md`): `risk_cli run`/`ack` without `--anchor` bypassed the anchor. Now STATE records the anchor's real path (key `anchor`, written in the same atomic save as the state); once bound, `run`/`ack` without `--anchor`, or with another real path, exit 2 with the bound path on stderr and write nothing. `verify` unchanged. `tests/unit/test_risk_cli_anchor_bound.py` (23 tests, 9 mutations red).
 - New residual (task 7): the binding lives in STATE, so whoever can edit STATE can remove it: deleting the `anchor` key (shown: `run` without `--anchor` then exits 0 and the next save has no key), replacing STATE with a corrupt file, or deleting STATE (the log is then non-empty so the run is TRIPPED, but a later `ack` without `--anchor` saves an unbound STATE). Only the same user who can already delete log and anchor can do this (T11 residual above).
-- Open (owner procedure to decide): there is no CLI way to unbind or rebind STATE to another anchor (for example after moving the anchor file). Until decided, the only way is to edit STATE by hand, which is the residual above.
+- DONE (task 10): `risk_cli rebind` moves a bound STATE to another anchor file (the log must match the LAST line for it in the new file; REBIND record in the log; anchor line in the new file). Runbook 05 section 1.4.2. Residuals: `rebind` does not check the log against the OLD anchor, and older lines of NEW are not compared with the log (T11); the older lines of an old segment are not compared with the old log by `verify`; no test of fsync of the rename; the task adds about 240 lines in `governance/` (and about 790 test lines), above the 100-line split limit of CLAUDE.md section 5 (the owner gave it as one task).
 
 ## 4. Tier 2 (`audit-control-plane`, TypeScript) - starts only after step 5
 
