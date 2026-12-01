@@ -95,3 +95,20 @@ sha256sum docs/plans/stop_check.sh.proposed   # expect 7583c365...57ab1
 cp docs/plans/stop_check.sh.proposed .claude/hooks/stop_check.sh
 bash docs/plans/test_stop_check.sh .claude/hooks/stop_check.sh   # expect passed=11 failed=0
 ```
+
+## Review finding (2026-12-02, reviewer) and fix
+The first proposal kept its state files in `${TMPDIR:-/tmp}`. This task's own notes show `$TMPDIR` is writable
+inside the agent sandbox while `/tmp` is read-only. If the hook process sees that `TMPDIR`, the agent can write
+`claude-lastgreen-<KEY>` with the current tree's state line, and the hook exits 0 on a RED tree WITHOUT running
+`check.sh`. Shown by running: red fake `check.sh`, forged file in `TMPDIR` -> `exit=0`. Whether Claude Code
+really passes the sandbox `TMPDIR` to hooks was not checked; the fix does not depend on it.
+Fix: state dir = `${STOP_CHECK_STATE_DIR:-/tmp}`; `TMPDIR` is never used. The test sets `STOP_CHECK_STATE_DIR`
+(a dir the test treats as not agent-writable) and keeps `TMPDIR` as a separate agent-writable dir.
+New checks: `forged_green_format_control` (the same forgery in the state dir IS accepted, so the forgery is
+well-formed) and `forged_green_in_tmpdir_ignored` (forgery in `TMPDIR` -> exit 2).
+Results: proposed hook `passed=13 failed=0`; current hook (`--rewrite-tmp`) `passed=6 failed=7` (passes both new
+checks: it uses fixed `/tmp`); mutation "state dir back to `${TMPDIR:-/tmp}`" -> `forged_green_in_tmpdir_ignored`
+RED (`rc=0`).
+New sha256: proposed hook `a1281bbd51f69b4abcb3e228c89eb517a0e1088666c91b62de113abc54cff20c`;
+test `09e4b930dd5ddf7f976e7a6fa3248bc46acfdebc36fad04d7cedcdbecb12705b`.
+Owner install step: as above, with these hashes; expect `passed=13 failed=0`.

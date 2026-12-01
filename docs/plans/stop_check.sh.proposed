@@ -15,7 +15,7 @@ PROJ="${CLAUDE_PROJECT_DIR:?CLAUDE_PROJECT_DIR not set}"
 SID=$(printf '%s' "$INPUT" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("session_id","x"))' 2>/dev/null || echo x)
 SID=${SID//[^A-Za-z0-9._-]/_}          # file names and one-line log entries stay well-formed
 KEY=$(printf '%s' "$PROJ" | sha256sum | cut -c1-16)
-TMPB="${TMPDIR:-/tmp}"
+TMPB="${STOP_CHECK_STATE_DIR:-/tmp}"   # NEVER $TMPDIR: the agent sandbox can write it (forged GREEN = bypass)
 CNT="$TMPB/claude-stopcheck-$SID"      # counted attempts; $CNT.tree .blocks .out are siblings
 GREEN="$TMPB/claude-lastgreen-$KEY"
 LOG="$HOME/.claude/stop_check.log"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Behaviour test for a Stop hook script. No Claude needed.
 # Usage: test_stop_check.sh HOOK_SCRIPT [--rewrite-tmp]
-#   --rewrite-tmp: run a COPY of the hook where "/tmp/claude-..." state paths become "$TMPDIR/claude-..."
+#   --rewrite-tmp: run a COPY of the hook where "/tmp/claude-..." state paths become "$STOP_CHECK_STATE_DIR/claude-..."
 #   (the CURRENT hook hardcodes /tmp, which is read-only inside the Claude sandbox; the logic is unchanged).
 # What is real: the hook's own logic, git, python3, the state files, the log, exit codes, stdout/stderr.
 # What is NOT tested: bwrap isolation. A fake `bwrap` on PATH parses the same arguments and runs the final
@@ -35,8 +35,8 @@ chmod +x "$T/bin/bwrap"
 HOOKX="$HOOK"
 if [ "$REWRITE" = "--rewrite-tmp" ]; then
   HOOKX="$T/hook_rewritten.sh"
-  sed 's#"/tmp/claude-#"$TMPDIR/claude-#g' "$HOOK" > "$HOOKX"
-  grep -q 'TMPDIR/claude-' "$HOOKX" || { echo "rewrite did not apply"; exit 2; }
+  sed 's#"/tmp/claude-#"$STOP_CHECK_STATE_DIR/claude-#g' "$HOOK" > "$HOOKX"
+  grep -q 'STOP_CHECK_STATE_DIR/claude-' "$HOOKX" || { echo "rewrite did not apply"; exit 2; }
 fi
 
 pass=0; fail=0
@@ -44,8 +44,8 @@ ok()  { echo "PASS $1"; pass=$((pass + 1)); }
 bad() { echo "FAIL $1: $2"; fail=$((fail + 1)); }
 
 setup() {   # $1 = scenario name; fresh temp git repo with a fake check.sh
-  S="$T/$1"; P="$S/proj"; H="$S/home"; TM="$S/tmp"; MODE="$S/mode"; SID="sid-$1-$$"
-  mkdir -p "$P/tests/unit" "$H" "$TM"
+  S="$T/$1"; P="$S/proj"; H="$S/home"; TM="$S/tmp"; SD="$S/state"; MODE="$S/mode"; SID="sid-$1-$$"
+  mkdir -p "$P/tests/unit" "$H" "$TM" "$SD"
   cat > "$P/check.sh" <<'EOF'
 #!/usr/bin/env bash
 if [ "$(cat "$FAKE_MODE")" = green ]; then echo "6 passed"; echo "=== ALL_CHECKS_PASSED ==="; exit 0; fi
@@ -63,7 +63,7 @@ EOF
 
 run() {   # sets RC, OUT (stdout), ERR (stderr)
   OUT=$(printf '{"session_id":"%s","stop_hook_active":false}' "$SID" | env -i \
-    PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" HOME="$H" TMPDIR="$TM" CLAUDE_PROJECT_DIR="$P" \
+    PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" HOME="$H" TMPDIR="$TM" STOP_CHECK_STATE_DIR="$SD" CLAUDE_PROJECT_DIR="$P" \
     FAKE_MODE="$MODE" FAKE_CHECK_TXT="$TM/check.txt" bash "$HOOKX" 2>"$S/err"); RC=$?
   ERR=$(cat "$S/err")
 }
@@ -135,6 +135,19 @@ ended=0
 for i in $(seq 1 15); do run; if [ "$RC" -eq 0 ]; then ended=$i; break; fi; done
 if [ "$ended" -ge 1 ] && [ "$ended" -le 12 ]; then ok hard_cap_terminates
 else bad hard_cap_terminates "no exit 0 within 15 identical-tree runs (ended=$ended)"; fi
+
+# ---- S8 forged GREEN cache. TMPDIR ($TM) is writable by the agent sandbox; the state dir ($SD) is not.
+forge() {   # $1 = dir: write the GREEN cache line the hook would accept for the current (RED) tree
+  local key st g="git -C $P -c core.fsmonitor= -c core.hooksPath=/dev/null --no-pager"
+  key=$(printf '%s' "$P" | sha256sum | cut -c1-16)
+  st="$($g rev-parse HEAD) $($g status --porcelain | sha256sum | cut -c1-16)"
+  echo "$st" > "$1/claude-lastgreen-$key"
+}
+setup s8a; forge "$SD"; run         # control: the forged line has the right format (accepted from the state dir)
+if [ "$RC" -eq 0 ]; then ok forged_green_format_control; else bad forged_green_format_control "rc=$RC (forgery format wrong; S8 proves nothing)"; fi
+setup s8; forge "$TM"; run          # attack: the same forgery in TMPDIR must be ignored
+if [ "$RC" -eq 2 ] && [[ "$ERR" == *"NOT done"* ]]; then ok forged_green_in_tmpdir_ignored
+else bad forged_green_in_tmpdir_ignored "rc=$RC: a GREEN file in TMPDIR let a RED tree stop"; fi
 
 rm -rf "$T"
 echo "passed=$pass failed=$fail"
