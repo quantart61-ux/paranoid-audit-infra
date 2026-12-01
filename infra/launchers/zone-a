@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
+# Zone A launcher: local model only, no network. THREAT_MODEL T2, T3, T4.
+# The only way out is a Unix socket to ~/bin/ollama-bridge, which forwards only chat,
+# generate and model listing to Windows Ollama (T3). The bridge runs from ~/bin, not from the
+# repo, so a Zone B agent that edits the repo cannot change what runs here.
 set -euo pipefail
 VAULT="$HOME/vault_private"; V="$HOME/.vault_opencode"
 RUN="$V/run"; SOCK="$RUN/ollama.sock"; rm -f "$SOCK"
+BRIDGE="$HOME/bin/ollama-bridge"
+LOG="$HOME/.local/state/ollama-bridge.log"
+[ -x "$BRIDGE" ] || { echo "thieu $BRIDGE (chay infra/install.sh)"; exit 1; }
 curl -fsS -m 3 http://127.0.0.1:11434/api/tags >/dev/null || { echo "Ollama (Windows) chua chay"; exit 1; }
-socat UNIX-LISTEN:"$SOCK",mode=600,fork TCP:127.0.0.1:11434 &
+mkdir -p "$(dirname "$LOG")"
+/usr/bin/python3 -I "$BRIDGE" "$SOCK" 2>>"$LOG" &
 BR=$!; trap 'kill $BR 2>/dev/null || true; rm -f "$SOCK"' EXIT
+for _ in $(seq 50); do [ -S "$SOCK" ] && break; sleep 0.1; done
+[ -S "$SOCK" ] || { echo "ollama-bridge khong khoi dong (xem $LOG)"; exit 1; }
 if [ $# -eq 0 ]; then set -- opencode; fi
 bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
   --unshare-net --unshare-pid --die-with-parent \

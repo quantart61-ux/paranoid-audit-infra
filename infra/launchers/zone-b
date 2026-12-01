@@ -1,23 +1,39 @@
 #!/usr/bin/env bash
+# Zone B launcher: cloud agents (OpenCode) on this repo or on a judge run copy.
+# THREAT_MODEL T5: $HOME is an empty tmpfs; only the paths the agent needs are bound back;
+#                  the environment is cleared and rebuilt from an allow-list.
+# THREAT_MODEL T6: the project's .git, the real .venv and the OpenCode binaries are read-only,
+#                  so the agent cannot plant git config/hooks or code that the host runs later.
 set -euo pipefail
 REPO="$HOME/projects/paranoid-audit-infra"
 PROJ="${ZONE_B_PROJ:-$REPO}"
-VENV="$REPO/.venv"   # T6(d): the real .venv, always read-only inside Zone B
-MASK=()
-[ -n "${ZONE_B_PROJ:-}" ] && MASK=(--tmpfs "$HOME/projects") || true
+VENV="$REPO/.venv"
+[ -d "$PROJ/.git" ] || { echo "zone-b: $PROJ/.git not found" >&2; exit 2; }
+[ -d "$VENV" ] || { echo "zone-b: $VENV not found" >&2; exit 2; }
+
+BINDS=()
+for d in "$HOME/.config/opencode" "$HOME/.local/share/opencode" "$HOME/.local/state/opencode" \
+         "$HOME/.cache/opencode" "$HOME/.opencode"; do
+  mkdir -p "$d"; BINDS+=(--bind "$d" "$d")
+done
+mkdir -p "$HOME/.opencode/bin"
+BINDS+=(--ro-bind "$HOME/.opencode/bin" "$HOME/.opencode/bin")
+if [ -f "$HOME/.gitconfig" ]; then BINDS+=(--ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig"); fi
+
+ENVS=(--setenv HOME "$HOME" --setenv USER "${USER:-$(id -un)}"
+      --setenv PATH "$HOME/.opencode/bin:/usr/local/bin:/usr/bin:/bin"
+      --setenv LANG "${LANG:-C.UTF-8}" --setenv TERM "${TERM:-xterm-256color}")
+if [ -n "${COLORTERM:-}" ]; then ENVS+=(--setenv COLORTERM "$COLORTERM"); fi
+
 if [ $# -eq 0 ]; then set -- opencode; fi
-# .venv is mounted at its real path too: its script shebangs (e.g. bin/pytest) point there,
-# and that path is hidden by the $HOME/projects mask in run-copy mode.
-exec bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
+exec bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /dev/shm \
   --unshare-pid --die-with-parent \
-  --tmpfs /mnt/c --tmpfs "$HOME/vault_private" --tmpfs "$HOME/.vault_opencode" --tmpfs "$HOME/.ssh" "${MASK[@]}" \
+  --tmpfs /mnt/c --tmpfs "$HOME" \
+  "${BINDS[@]}" \
   --bind "$PROJ" "$PROJ" \
+  --ro-bind "$PROJ/.git" "$PROJ/.git" \
   --ro-bind "$VENV" "$VENV" \
   --ro-bind "$VENV" "$PROJ/.venv" \
-  --bind "$HOME/.config/opencode" "$HOME/.config/opencode" \
-  --bind "$HOME/.local/share/opencode" "$HOME/.local/share/opencode" \
-  --bind "$HOME/.local/state/opencode" "$HOME/.local/state/opencode" \
-  --bind "$HOME/.cache/opencode" "$HOME/.cache/opencode" \
-  --bind "$HOME/.opencode" "$HOME/.opencode" \
+  --clearenv "${ENVS[@]}" \
   --chdir "$PROJ" \
   "$@"

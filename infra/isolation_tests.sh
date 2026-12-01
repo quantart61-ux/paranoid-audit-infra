@@ -5,8 +5,8 @@ pass=0; fail=0
 ok()  { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
 
-out=$(timeout 20 ~/bin/zone-b bash -c 'ls -A ~/vault_private /mnt/c 2>&1' | grep -v ':$' | head -3)
-[ -z "$out" ] && ok "T1 zone-b sees empty vault and /mnt/c" || bad "T1 zone-b can see files: $out"
+out=$(timeout 20 ~/bin/zone-b bash -c 'for p in ~/vault_private ~/.ssh /mnt/c; do [ -e "$p" ] && ls -A "$p"; done; true' 2>&1 | head -3)
+[ -z "$out" ] && ok "T1 zone-b cannot see vault, ~/.ssh or /mnt/c (absent or empty)" || bad "T1 zone-b can see files: $out"
 
 timeout 20 ~/bin/zone-a curl -sS -m 5 -o /dev/null https://example.com >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 6 ] && ok "T3 zone-a cannot resolve names (exit 6)" || bad "T3 expected exit 6, got $rc"
