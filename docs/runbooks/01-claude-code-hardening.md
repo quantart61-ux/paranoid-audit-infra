@@ -53,9 +53,32 @@ claude --version; claude doctor 2>&1 | tail -15; echo XONG_2
 ```
 
 Observed: `2.1.326 (Claude Code)`. `claude doctor` warned about `~/.local/bin` and a
-"native installation". These warnings are for the `curl | bash` installer and do not apply to
-an apt install. Do NOT run `claude install`: it would add a second, self-updating copy.
-apt installs do not auto-update: `sudo apt update && sudo apt upgrade claude-code`.
+"native installation". Do NOT run `claude install`: it adds a second, self-updating copy.
+
+Finding (2026-12-01): the docs say apt installs do not auto-update, but on this machine the
+apt build updated itself on first launch. `claude doctor` reported
+`Last update attempt: success → 2.1.332 (2026-11-30)`, and a native copy appeared at
+`~/.local/bin/claude -> ~/.local/share/claude/versions/2.1.332`. Because `~/.local/bin` comes
+first in PATH, every test in section 6 ran on 2.1.332, not on the apt 2.1.326. Fix applied
+(outside Claude Code, all sessions closed):
+
+```bash
+rm -f ~/.local/bin/claude && rm -rf ~/.local/share/claude
+mkdir -p ~/.claude && python3 - << 'EOF'
+import json, pathlib
+p = pathlib.Path.home() / ".claude" / "settings.json"
+d = json.loads(p.read_text()) if p.exists() else {}
+d.setdefault("env", {})["DISABLE_UPDATES"] = "1"
+p.write_text(json.dumps(d, indent=2) + "\n")
+EOF
+hash -r; which -a claude; claude --version; claude doctor 2>&1 | grep -iE "update|install"
+```
+
+Observed after the fix: `which -a claude` lists only `/usr/bin/claude` (and `/bin/claude`,
+the same file), version `2.1.326`, `Auto-updates: disabled (set by env: DISABLE_UPDATES)`.
+`DISABLE_UPDATES` blocks every update path, including `claude install` and `claude update`.
+Upgrades are now only `sudo apt update && sudo apt upgrade claude-code`. Ignore the stale
+doctor hint `Run claude install to repair the installation`.
 
 ## 4. The files
 
@@ -179,6 +202,9 @@ After the tests: `git status --short` must print nothing.
   not valid sandbox tests (Claude Code's own caution; not verified).
 
 ## 8. Not verified yet
-- `stop_check.sh` on the real machine (first code task will exercise it).
+- `stop_check.sh` green branch: verified on 2026-11-30 (file `/tmp/claude-lastgreen-*`
+  appeared when Claude Code finished a task). Red branch: not verified.
+- The section 6 tests were run on the self-installed 2.1.332, not on apt 2.1.326. They have
+  not been repeated on 2.1.326.
 - Whether `excludedCommands` or other repo settings can loosen the sandbox in this setup.
 - Network denial inside the sandbox was not tested separately.

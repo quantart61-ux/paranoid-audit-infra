@@ -89,6 +89,11 @@ red. Each layer was tested separately on 2026-11-30; the exact prompts and resul
 
 Step-by-step records with exact commands and observed output: [`docs/runbooks/`](docs/runbooks/README.md).
 
+Starting over on a new machine: [`docs/REBUILD.md`](docs/REBUILD.md) goes from an empty Windows
+machine to a verified setup, with `scripts/bootstrap.sh` automating the package, venv, launcher
+and Claude Code steps. Secrets and vault contents are never in git; REBUILD.md lists where each
+one comes back from.
+
 ## Case studies
 
 Each one records a real problem found while building this repo, the evidence, the fix, and what is still unknown.
