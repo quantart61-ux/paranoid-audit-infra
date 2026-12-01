@@ -38,8 +38,10 @@ cp docs/plans/test_audit_v2_golden.py tests/unit/
 | floats_edge, nan_vs_string, tripped_ack_normal, monotonic_above_2p53 | ACCEPT |
 | dollar_key, one_byte_edit, torn_last_line, crlf_line, dup_entry_hash, dup_nested_key, int_above_2p63 | REJECT at line 2 with a stated message |
 
-Open: no fixture for an overflowing float literal such as `1e999` (the mutation "plain `float`
-instead of the strict parser" survives). These fixtures are the cross-language contract for Tier 2.
+Open: the generator now also writes `float_overflow_literal` (`1e999`) and `float_overflow_negative`
+(`-1e999`), both REJECT at line 2 with `float out of range` (evidence: `docs/plans/task8.md`), and the
+owner installed them (13 files; count in the test changed 11 -> 13). The mutation "plain `float`
+instead of the strict parser" is now caught. These fixtures are the cross-language contract for Tier 2.
 
 ## 2. Task 5: the risk CLI (`governance/risk_cli.py`)
 
@@ -83,4 +85,4 @@ log write serves nothing and prints no head.
 - T11: anchor the log head automatically outside the log (closes the "delete both" residual).
 - Plan step 7: read-only mounts of everything `check.sh` uses, in judge mode (G2).
 - Stop hook weaknesses (runbook 03, section 3).
-- A fixture for overflowing float literals.
+- (DONE 2026-12-01, task 8) Overflowing-float fixtures.
