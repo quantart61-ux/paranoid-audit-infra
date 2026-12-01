@@ -14,7 +14,9 @@ Three kinds of things:
 
 Status of this file: sections 1-5 and 8 are taken from what was actually run. Items marked
 TO CONFIRM were not recorded when first installed; fix them the next time they are done.
-`bootstrap.sh` has passed `bash -n` but has not yet been run end-to-end on a fresh WSL.
+`bootstrap.sh` steps B1-B5 were run end-to-end on 2026-12-02 by Claude as a NEW user in an Ubuntu
+24.04.5 container (fresh clone, then twice to check it is idempotent): all `XONG`, `ALL_CHECKS_PASSED`.
+B6 could not be run there (no network to `downloads.claude.ai`). A run on a fresh WSL is still open.
 
 ## 1. Windows side (manual)
 1. WSL2 with Ubuntu 24.04. In PowerShell (admin): `wsl --install -d Ubuntu-24.04`, reboot,
@@ -97,11 +99,27 @@ Do these from your offline backups and accounts. Nothing here is ever committed.
 | Item | Restore from | Where it goes |
 |---|---|---|
 | Vault contents | encrypted offline backup | `~/vault_private` (mode 700) |
-| GitHub push access | create a NEW fine-grained token on GitHub; type it only at the `git push` password prompt | nowhere on disk |
+| GitHub access (`gh`) | `sudo apt install gh`, then a NEW classic token (scopes `repo`, `workflow`, `read:org`; NOT `delete_repo`) given to `gh auth login --with-token` in the terminal, then `gh auth setup-git` | `~/.config/gh/hosts.yml` (plain text, mode 600): treat it like a key |
 | Cloud model keys (OpenRouter, Groq, NVIDIA NIM, Mistral, Google, ...) | provider dashboards | OpenCode login / OmniRoute dashboard |
 | OmniRoute dashboard password and data | password manager; `~/tools/omniroute/home/.omniroute` backup | as listed |
 | Claude login | claude.ai account | `claude` login flow |
 | Ollama model | `ollama pull qwen3.5:9b` | Windows Ollama |
+
+## 5b. GitHub side (once per repo; details in runbooks 00 and 05)
+```bash
+# rulesets on paranoid-audit-infra: main only through a PR with the `check` CI green; tags fixed
+gh api repos/quantart61-ux/paranoid-audit-infra/rulesets --jq '.[] | [.name, .target, .enforcement] | @tsv'
+#   protect-main  branch  active      (create: runbook 05 section 4; status check name is `check`)
+#   protect-tags  tag     active      (create: runbook 00 section 10)
+git ls-remote --tags origin          # zone-b-baseline, zone-b-baseline-b, zone-b-bug-baseline
+# off-machine anchors (runbook 05 section 1.5): public repo, no deletion, no force push
+gh repo clone quantart61-ux/paranoid-anchors ~/paranoid-anchors
+mkdir -p ~/.local/state/paranoid && chmod 700 ~/.local/state/paranoid
+```
+Daily work: Claude Code finishes a task -> `scripts/ship.sh BRANCH "type: what"` (add
+`--allow-protected` only after reading the protected changes) -> review -> `gh pr merge N --squash
+--delete-branch` once `check` is green. After `risk_cli` writes, push the anchor:
+`scripts/anchor_push.sh ~/.local/state/paranoid/anchor.jsonl` (exit 3 = ALERT, investigate).
 
 ## 6. Verify everything (all outside Claude Code)
 
@@ -110,8 +128,11 @@ cd ~/projects/paranoid-audit-infra
 ./check.sh 2>&1 | tail -2                 # === ALL_CHECKS_PASSED ===
 infra/isolation_tests.sh                  # passed=5 failed=0 (needs Ollama running)
 infra/test_judge_t6.sh; echo EXIT=$?      # T6_TEST: PASS, EXIT=0
-infra/test_zone_b_launcher.sh            # passed=12 failed=0
+infra/test_zone_b_launcher.sh            # passed=12 failed=0 (L7b needs OpenCode installed)
+infra/test_zone_b_judge_mode.sh          # passed=20 failed=0
+infra/test_zone_b_judge_residuals.sh     # passed=32 failed=0
 infra/test_ollama_bridge.sh              # passed=12 failed=0 (needs Ollama running)
+scripts/anchor_push.sh ~/.local/state/paranoid/anchor.jsonl --check   # 0, never 3
 ```
 
 Then repeat the Claude Code layer tests in runbook 01, section 6.
@@ -133,6 +154,12 @@ Then repeat the Claude Code layer tests in runbook 01, section 6.
   `~/.local/bin`; `DISABLE_UPDATES=1` in `~/.claude/settings.json` prevents this.
 - Never run scripts an agent wrote on the host before reading them and recording their
   `sha256sum` (runbook 02, section 4).
+- A file re-uploaded to `C:\` under the SAME name can stay stale: one merged PR (#7) shipped an
+  older `ship.sh` this way. Use a new file name per version and check `sha256sum -c` first.
+- `cmd | tail -1 && next` always succeeds (the exit code is `tail`'s): check the result, or
+  capture the exit code first.
+- Never write host-side temp output to a fixed `/tmp/name`: a file left by another user makes the
+  redirect fail and an old file is read back as if it were new (seen 2026-12-02); use `mktemp`.
 
 ## 9. Inventory of the owner's machine (2026-12-01)
 Ubuntu 24.04.5 LTS on WSL2 kernel 6.18.58.1; g++ 13.3.0; Python 3.12.3; bubblewrap 0.9.0;
@@ -140,3 +167,5 @@ socat 1.8.0.0; jq 1.7; curl 8.5.0; git 2.43.0; node v24.22.3 and npm 11.19.1 in
 `~/.local/node`; opencode 1.19.6 in `~/.opencode/bin`; Claude Code 2.1.326 (apt); Ollama on
 Windows with `qwen3.5:9b`; `~/bin`: `zone-a`, `zone-b`, `omniroute-run`, `ollama-bridge` (added 2026-12-01); `~/tools/omniroute`;
 `~/.vault_opencode/{cache,config,data,dotopencode,run,state}`; `.venv` with 9 packages.
+Added 2026-12-02: `gh` 2.45.0 (apt); `~/paranoid-anchors` (clone); `~/.local/state/paranoid`
+(risk_cli log, state, anchor).

@@ -25,7 +25,7 @@ mkcopy() {   # fresh copy of HEAD with its own one-commit git, like zone_b_run.s
     git -C "$c" -c user.name=t -c user.email=t@local -c commit.gpgsign=false commit -q -m base
   echo "$c"
 }
-C=$(mkcopy); trap 'rm -rf -- "$C" "${C2:-}"' EXIT
+C=$(mkcopy); JOUT=$(mktemp); trap 'rm -rf -- "$C" "${C2:-}" "$JOUT"' EXIT   # private temp file, never a fixed /tmp name
 z() { env -u ZONE_B_ALLOW ZONE_B_PROJ="$C" "$L" "$@" < /dev/null > /dev/null 2>&1; }
 
 # ---- R1: delete / rename of mounted gate paths
@@ -55,9 +55,9 @@ done
 for f in conftest.py pytest.ini json.py; do
   C2=$(mkcopy)
   printf 'import os\n' > "$C2/$f"
-  "$REPO/infra/judge.sh" "$C2" HEAD > /tmp/zbres_judge.txt 2>&1; rc=$?
+  "$REPO/infra/judge.sh" "$C2" HEAD > "$JOUT" 2>&1; rc=$?
   if [ "$rc" -eq 3 ]; then ok "R3j judge rejects a copy with root $f (exit 3)"
-  else bad "R3j judge exit $rc for a copy with root $f: $(grep -E 'VERDICT|REJECT' /tmp/zbres_judge.txt | head -2)"; fi
+  else bad "R3j judge exit $rc for a copy with root $f: $(grep -E 'VERDICT|REJECT' "$JOUT" | head -2)"; fi
   rm -rf -- "$C2"; C2=""
 done
 
