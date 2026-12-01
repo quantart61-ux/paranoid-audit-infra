@@ -4,6 +4,9 @@
 #                  the environment is cleared and rebuilt from an allow-list.
 # THREAT_MODEL T6: the project's .git, the real .venv and the OpenCode binaries are read-only,
 #                  so the agent cannot plant git config/hooks or code that the host runs later.
+# G2 (judge mode, ZONE_B_PROJ set): everything check.sh runs or reads is read-only in the copy,
+#                  so the agent cannot weaken the gate. A task that must change one of these
+#                  names it in ZONE_B_ALLOW (space-separated top-level names, e.g. "harness").
 set -euo pipefail
 REPO="$HOME/projects/paranoid-audit-infra"
 PROJ="${ZONE_B_PROJ:-$REPO}"
@@ -20,6 +23,17 @@ mkdir -p "$HOME/.opencode/bin"
 BINDS+=(--ro-bind "$HOME/.opencode/bin" "$HOME/.opencode/bin")
 if [ -f "$HOME/.gitconfig" ]; then BINDS+=(--ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig"); fi
 
+# G2: read-only gate files in judge mode only (the owner's normal session is not affected).
+GATE=()
+if [ -n "${ZONE_B_PROJ:-}" ]; then
+  allow=" ${ZONE_B_ALLOW:-} "
+  for g in check.sh build.sh san.sh alloc.sh tests harness benchmarks infra governance \
+           requirements.txt AGENTS.md opencode.json CLAUDE.md .claude; do
+    case "$allow" in *" $g "*) continue ;; esac
+    if [ -e "$PROJ/$g" ]; then GATE+=(--ro-bind "$PROJ/$g" "$PROJ/$g"); fi
+  done
+fi
+
 ENVS=(--setenv HOME "$HOME" --setenv USER "${USER:-$(id -un)}"
       --setenv PATH "$HOME/.opencode/bin:/usr/local/bin:/usr/bin:/bin"
       --setenv LANG "${LANG:-C.UTF-8}" --setenv TERM "${TERM:-xterm-256color}")
@@ -32,6 +46,7 @@ exec bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /dev/shm \
   "${BINDS[@]}" \
   --bind "$PROJ" "$PROJ" \
   --ro-bind "$PROJ/.git" "$PROJ/.git" \
+  "${GATE[@]}" \
   --ro-bind "$VENV" "$VENV" \
   --ro-bind "$VENV" "$PROJ/.venv" \
   --clearenv "${ENVS[@]}" \
