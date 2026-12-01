@@ -1,0 +1,30 @@
+# Runs the full gate (./check.sh: build, tests, ASan/UBSan, zero-allocation, audit-gate,
+# benchmarks, launcher syntax) on every pull request and on main.
+# Not run here (they need the owner's WSL, bubblewrap and Ollama): infra/isolation_tests.sh,
+# infra/test_zone_b_launcher.sh, infra/test_zone_b_judge_mode.sh, infra/test_ollama_bridge.sh,
+# infra/test_judge_t6.sh. Their results are pasted into the pull request by the owner.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Python venv
+        run: |
+          python3 --version
+          python3 -m venv .venv
+          .venv/bin/pip install -q -r requirements.txt
+      - name: check.sh
+        run: ./check.sh
