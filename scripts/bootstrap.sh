@@ -34,7 +34,7 @@ echo XONG_B4
 
 step "B5 launchers into ~/bin"
 infra/install.sh
-for f in zone-a zone-b omniroute-run; do
+for f in zone-a zone-b omniroute-run ollama-bridge; do
   a=$(sha256sum < "infra/launchers/$f"); b=$(sha256sum < "$HOME/bin/$f")
   [ "$a" = "$b" ] || { echo "MISMATCH ~/bin/$f"; exit 1; }
 done

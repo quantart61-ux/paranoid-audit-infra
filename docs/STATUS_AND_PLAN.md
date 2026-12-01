@@ -55,22 +55,20 @@ the judge's bwrap; `zone_b_run.sh` with a real agent; red branch of `stop_check.
 | H2 | New log file is created without fsync of the parent directory | FIXED 2026-12-01 (not committed): `append` fsyncs the parent directory before the first record whenever the file is empty (so a retry after a failed dir fsync also syncs). `tests/unit/test_audit_dirsync_h2.py` (4 tests; order `fsync_dir, write, fsync_file`; not repeated for an existing log; failure -> `AuditWriteError`, nothing written). 3 failed before; 3 mutations red. Test checks the CALL; a real power loss was not simulated |
 | G1 | Breaker and audit are not wired into any real path | Verified by grep |
 | G2 | Agents in Zone B can write protected paths; the judge only detects afterwards | Verified from launcher |
-| G3 | Host runs agent-written code: a planted `core.fsmonitor` in `.git/config` ran on the host during the git commands `judge.sh` uses; `judge.sh` also runs the copy's own `check.sh` | Judge path (`judge.sh`, `zone_b_run.sh`): MITIGATED 2026-11-30, `infra/test_judge_t6.sh` PASS + mutation FAIL. Normal Zone B session on the real repo: OPEN, the launcher leaves `.git` writable, so a planted `.git/config` runs when the owner later uses git on the host. Remaining fix: launcher mounts `$PROJ/.git` read-only (THREAT_MODEL T6) |
-| G4 | Zone B can read unmasked credentials (OmniRoute data and `.env`, other dotfiles) | From reading the launcher (T5) |
-| G5 | Zone A bridge forwards every Ollama endpoint, including `/api/pull` (possible exfiltration) | From reading; not run (T3) |
+| G3 | Host runs agent-written code: a planted `core.fsmonitor`, or a `diff.*.textconv` with `.gitattributes`, ran on the host during git commands like those in `judge.sh` | MITIGATED 2026-12-01. Judge path since 2026-11-30 (`infra/test_judge_t6.sh` PASS + mutation FAIL). Normal Zone B sessions: `zone-b` mounts `.git` read-only (`infra/test_zone_b_launcher.sh` L3, L3b: old launcher FAIL, new PASS). Residual: Zone B agents cannot commit (by design); a `.gitattributes` in the working tree has no effect without a driver in `.git/config` or `~/.gitconfig`, both read-only |
+| G4 | Zone B can read unmasked credentials (OmniRoute data and `.env`, other dotfiles) | MITIGATED 2026-12-01: `zone-b` masks `$HOME` (tmpfs), binds back only the OpenCode dirs and `~/.gitconfig` (read-only), clears the environment (allow-list). `infra/test_zone_b_launcher.sh`: old launcher FAIL L1, L2; new PASS 12/12 (owner) |
+| G5 | Zone A bridge forwarded every Ollama endpoint, including `/api/pull` | MITIGATED 2026-12-01: `~/bin/ollama-bridge` allows only listed endpoints and locally installed models. `infra/test_ollama_bridge.sh` 12/12 PASS on the owner's machine (real Ollama) and against a fake Ollama that received only the one allowed request; `isolation_tests.sh` T3, T3b, T4 PASS through the bridge. The `--socat` mutation run after the Host-header fix was not seen by the reviewer |
 
 ## 3. Agreed order of work (Tier 1, this repo)
 
 Each step: test first (must fail), smallest fix, mutation check, `./check.sh` green, update
 this file. One step per commit or small group of commits.
 
-1. `docs/THREAT_MODEL.md` (done) and its priority list, which comes FIRST:
-   G3 (judge and git run agent code on the host), then G4 (mask `$HOME` in Zone B), then
-   G5 (filtering Ollama bridge). No Zone B run on the real repo until G3 is fixed.
-   G3 status: judge path done (2026-11-30). Left: launcher mounts `$PROJ/.git` read-only;
-   until then, no normal Zone B session on the real repo. G4 next.
+1. `docs/THREAT_MODEL.md` (done) and its priority list: G3, G4 and G5 are MITIGATED
+   (2026-12-01, commit `7b73f50`; tests `infra/test_zone_b_launcher.sh`,
+   `infra/test_ollama_bridge.sh`, `infra/isolation_tests.sh`). See runbook 03.
 2. Test for H1 (torn last line, also a line cut inside a multi-byte UTF-8 character). DONE 2026-12-01 (see H1).
-3. Audit log format v2, in ONE format change (code done 2026-12-01 in the working tree, not committed; step7 patches applied by the owner, `./check.sh` green with 279 tests; owner review fixes F1-F4 done, see `docs/plans/audit_v2.md`):
+3. Audit log format v2, in ONE format change (done 2026-12-01, commit `da080c9`; step7 patches applied by the owner, `./check.sh` green with 279 tests; owner review fixes F1-F4 done, see `docs/plans/audit_v2.md`):
    - Field `"v": 2` in every record.
    - Genesis: the first record's `prev_hash` is exactly 64 ASCII `'0'` characters.
    - Byte hash: `body_bytes` = `orjson.dumps(record_without_entry_hash, OPT_SORT_KEYS)`;

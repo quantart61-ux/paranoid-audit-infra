@@ -46,7 +46,7 @@ What `bootstrap.sh` does, in order (idempotent, safe to re-run):
 | B2 | `.venv` + `pip install -r requirements.txt` | `pip freeze` count |
 | B3 | `./check.sh` | `ALL_CHECKS_PASSED` |
 | B4 | Zone directories (`~/vault_private`, `~/.vault_opencode/*`, OpenCode dirs), mode 700 | listed |
-| B5 | `infra/install.sh` -> `~/bin/zone-a`, `~/bin/zone-b`, `~/bin/omniroute-run` | hashes equal to `infra/launchers/*` |
+| B5 | `infra/install.sh` -> `~/bin/zone-a`, `~/bin/zone-b`, `~/bin/omniroute-run`, `~/bin/ollama-bridge` | hashes equal to `infra/launchers/*` |
 | B6 | Claude Code from the signed apt repo (fingerprint checked) and `DISABLE_UPDATES=1` | `claude --version`, `claude doctor` |
 | B7 | Prints the manual steps that are left (section 3) | - |
 
@@ -110,6 +110,8 @@ cd ~/projects/paranoid-audit-infra
 ./check.sh 2>&1 | tail -2                 # === ALL_CHECKS_PASSED ===
 infra/isolation_tests.sh                  # passed=5 failed=0 (needs Ollama running)
 infra/test_judge_t6.sh; echo EXIT=$?      # T6_TEST: PASS, EXIT=0
+infra/test_zone_b_launcher.sh            # passed=12 failed=0
+infra/test_ollama_bridge.sh              # passed=12 failed=0 (needs Ollama running)
 ```
 
 Then repeat the Claude Code layer tests in runbook 01, section 6.
@@ -136,5 +138,5 @@ Then repeat the Claude Code layer tests in runbook 01, section 6.
 Ubuntu 24.04.5 LTS on WSL2 kernel 6.18.58.1; g++ 13.3.0; Python 3.12.3; bubblewrap 0.9.0;
 socat 1.8.0.0; jq 1.7; curl 8.5.0; git 2.43.0; node v24.22.3 and npm 11.19.1 in
 `~/.local/node`; opencode 1.19.6 in `~/.opencode/bin`; Claude Code 2.1.326 (apt); Ollama on
-Windows with `qwen3.5:9b`; `~/bin`: `zone-a`, `zone-b`, `omniroute-run`; `~/tools/omniroute`;
+Windows with `qwen3.5:9b`; `~/bin`: `zone-a`, `zone-b`, `omniroute-run`, `ollama-bridge` (added 2026-12-01); `~/tools/omniroute`;
 `~/.vault_opencode/{cache,config,data,dotopencode,run,state}`; `.venv` with 9 packages.
