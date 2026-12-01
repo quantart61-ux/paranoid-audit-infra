@@ -88,11 +88,16 @@ class Engine:
         try:
             audit.append(self.audit_path, event)
         except audit.AuditWriteError as e:
-            now = self.clock()
-            self._remember_failure(now, str(e), str(event.get("kind", "RECORD")))
-            self.bs, self.action = step(self.bs, Kind.AUDIT_WRITE_FAILED, now, self.cfg)
+            self.note_write_failure(str(e), str(event.get("kind", "RECORD")))
             return "audit write failed"
         return ""
+
+    def note_write_failure(self, reason: str, lost_kind: str) -> None:
+        """A write that belongs to the audit trail failed (the record itself, or its anchor):
+        remember it for the back-fill and force TRIPPED."""
+        now = self.clock()
+        self._remember_failure(now, reason, lost_kind)
+        self.bs, self.action = step(self.bs, Kind.AUDIT_WRITE_FAILED, now, self.cfg)
 
     def acknowledge(self, who: str = "operator") -> str:
         if self._write_failure is not None:

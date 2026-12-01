@@ -163,8 +163,48 @@ def _engine(log: str, state: Optional[str]):
     return eng, err, kind
 
 
-def _head_line(log: str) -> str:
-    seq, h = audit.head(log)
+def _anchor_check(anchor: Optional[str], log: str):
+    """(reason, kind) when the anchor file forbids this run, else (None, None). A bad anchor file
+    is never skipped. If the file has lines for this log, LOG must hold the last anchored record."""
+    if anchor is None:
+        return None, None
+    try:
+        entries = audit.anchor_read(anchor, log)
+    except audit.AnchorError as e:
+        return f"anchor unusable: {e}", "ANCHOR_UNUSABLE"
+    if entries:
+        seq, h = entries[-1]
+        ok, msg = audit.check_records(log, {seq: h})
+        if not ok:
+            return f"log does not match the anchor at seq {seq}: {msg}", "ANCHOR_MISMATCH"
+    return None, None
+
+
+def _guard_anchor(eng: Engine, anchor: Optional[str], log: str):
+    """Run the anchor check; on failure force TRIPPED and log the reason (if still writable).
+    Returns (reason or None, record failed)."""
+    reason, kind = _anchor_check(anchor, log)
+    if reason is None:
+        return None, False
+    eng.restore(BreakerState(State.TRIPPED), eng.pending_write_failure)
+    return reason, bool(eng.record({"kind": kind, "reason": reason}))
+
+
+def _head_line(eng: Engine, log: str, anchor: Optional[str]) -> Optional[str]:
+    """`head SEQ HASH` after a successful write, or None (error printed) if the head cannot be
+    read or its anchor line cannot be written; an anchor failure trips the breaker like a log failure."""
+    try:
+        seq, h = audit.head(log)
+    except (OSError, audit.AuditWriteError) as e:
+        print(f"error: head unavailable: {e}", file=sys.stderr)
+        return None
+    if anchor is not None:
+        try:
+            audit.anchor_append(anchor, seq, h, log)
+        except audit.AuditWriteError as e:
+            eng.note_write_failure(str(e), "ANCHOR")
+            print(f"error: anchor write failed: {e}", file=sys.stderr)
+            return None
     return f"head {seq} {h}"
 
 
@@ -197,6 +237,8 @@ def cmd_run(a) -> int:
             failed = False
             if err:
                 failed |= bool(eng.record({"kind": kind, "reason": err}))
+            aerr, afail = _guard_anchor(eng, a.anchor, a.log)
+            failed |= afail
             res = eng.evaluate(losses, a.alpha)
             failed |= bool(res.note == "audit write failed")
             emit = res.var is not None and not failed
@@ -207,12 +249,11 @@ def cmd_run(a) -> int:
                 "state": res.state.value, "action": res.action.value}))
             action = res.action
             head = None
-            if not failed:
-                try:
-                    head = _head_line(a.log)
-                except (OSError, audit.AuditWriteError) as e:
-                    failed = True
-                    print(f"error: head unavailable: {e}", file=sys.stderr)
+            if aerr:
+                print(f"error: {aerr}; refusing", file=sys.stderr)
+            elif not failed:
+                head = _head_line(eng, a.log, a.anchor)
+                failed = head is None
             try:
                 _save(eng, a.state)
             except StateError as e:
@@ -245,6 +286,12 @@ def cmd_ack(a) -> int:
             except OSError as e:
                 return _fail(f"engine unavailable: {e}")
             failed = bool(err and eng.record({"kind": kind, "reason": err}))
+            aerr, afail = _guard_anchor(eng, a.anchor, a.log)
+            if aerr:                               # never acknowledge on top of a log we do not trust
+                _save(eng, a.state)
+                print(f"state {eng.bs.state.value}")
+                print(f"error: {aerr}; refusing", file=sys.stderr)
+                return EXIT_REFUSE
             if eng.bs.state is not State.TRIPPED:
                 print(f"error: state is {eng.bs.state.value}, not TRIPPED; nothing done",
                       file=sys.stderr)
@@ -252,17 +299,14 @@ def cmd_ack(a) -> int:
             failed |= bool(eng.acknowledge(who))
             head = None
             if not failed:
-                try:
-                    head = _head_line(a.log)
-                except (OSError, audit.AuditWriteError) as e:
-                    failed = True
-                    print(f"error: head unavailable: {e}", file=sys.stderr)
+                head = _head_line(eng, a.log, a.anchor)
+                failed = head is None
             _save(eng, a.state)
     except StateError as e:
         return _fail(str(e))
     print(f"state {eng.bs.state.value}")
     if failed:
-        print("error: audit write failed; state is still TRIPPED", file=sys.stderr)
+        print(f"error: audit or anchor write failed; state is {eng.bs.state.value}", file=sys.stderr)
         return EXIT_REFUSE
     print(head)
     return EXIT_ALLOW
@@ -271,7 +315,14 @@ def cmd_ack(a) -> int:
 def cmd_verify(a) -> int:
     try:
         ok, msg = audit.verify_chain(a.log, a.expect_head)
-    except (OSError, audit.AuditWriteError, ValueError) as e:
+        if ok and a.anchor is not None:
+            entries = audit.anchor_read(a.anchor, a.log, missing_ok=False)
+            if not entries:
+                ok, msg = False, "anchor file has no line for this log"
+            else:
+                ok, msg = audit.check_records(a.log, dict(entries))
+                msg = f"{msg}; anchor lines: {len(entries)}" if ok else msg
+    except (OSError, audit.AuditWriteError, audit.AnchorError, ValueError) as e:
         return _fail(str(e))
     print(msg)
     return EXIT_ALLOW if ok else EXIT_REFUSE
@@ -285,13 +336,16 @@ def main(argv=None) -> int:
     r.add_argument("--alpha", required=True, type=float)
     r.add_argument("--log", required=True)
     r.add_argument("--state")
+    r.add_argument("--anchor")
     k = sub.add_parser("ack")
     k.add_argument("--log", required=True)
     k.add_argument("--state", required=True)
     k.add_argument("--by", required=True)
+    k.add_argument("--anchor")
     v = sub.add_parser("verify")
     v.add_argument("--log", required=True)
     v.add_argument("--expect-head")
+    v.add_argument("--anchor")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:

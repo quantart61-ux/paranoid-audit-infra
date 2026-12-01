@@ -271,6 +271,120 @@ def head(path: str):
         os.close(fd)
 
 
+def check_records(path: str, wanted: dict):
+    """(ok, message): the log holds record seq S with entry_hash H for every S->H in `wanted`.
+    ONE pass; stops at the last wanted seq. The hash chain is recomputed from the raw bytes of
+    every line up to there (sha256 only, no JSON parse except for the wanted lines), so a match
+    at seq S also pins the whole prefix. Records after the last wanted seq are not read."""
+    if not wanted:
+        return True, "nothing to check"
+    last = max(wanted)
+    prev, count = GENESIS, 0
+    try:
+        with open(path, "rb") as f:
+            for i, line in enumerate(f):
+                count = i + 1
+                try:
+                    body, h = split_line(line)
+                except ValueError as e:
+                    return False, f"line {i + 1}: {e}"
+                if _hash_bytes(prev, body) != h:
+                    return False, f"line {i + 1}: entry_hash mismatch (or prev_hash mismatch)"
+                if i in wanted:
+                    if h != wanted[i]:
+                        return False, f"seq {i}: entry_hash differs from the anchor"
+                    try:
+                        rec = parse_body(body)
+                    except (ValueError, RecursionError) as e:
+                        return False, f"seq {i}: invalid body: {e}"
+                    if type(rec.get("seq_id")) is not int or rec["seq_id"] != i or rec.get("prev_hash") != prev:
+                        return False, f"seq {i}: seq_id or prev_hash does not fit"
+                prev = h
+                if i == last:
+                    return True, f"ok, {len(wanted)} anchored records"
+    except OSError as e:
+        return False, f"log unreadable: {e}"
+    return False, f"log has {count} records, the anchor needs seq {last}"
+
+
+def has_record(path: str, seq: int, entry_hash: str) -> bool:
+    """True if the log holds record `seq` with this entry_hash (single pass, see check_records)."""
+    return check_records(path, {seq: entry_hash})[0]
+
+
+class AnchorError(Exception):
+    """The anchor file is unreadable or malformed. Callers must treat it as a failure, never skip it."""
+
+
+_HEX64 = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def anchor_append(path: str, seq: int, head_hash: str, log: str) -> None:
+    """Append one JSON line {"seq","head","log"} (log = real absolute path). O_APPEND + flock +
+    fsync (and the directory for a new file). A short write, or a file whose last byte is not
+    0x0A, is an AuditWriteError."""
+    line = json.dumps({"seq": seq, "head": head_hash, "log": os.path.realpath(log)},
+                      sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+    except OSError as e:
+        raise AuditWriteError(f"anchor: {e}") from e
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        size = os.fstat(fd).st_size
+        if size == 0:
+            _fsync_dir(path)
+        elif os.pread(fd, 1, size - 1) != b"\n":
+            raise AuditWriteError("anchor: torn tail, last byte is not 0x0A")
+        n = os.write(fd, line)
+        if n != len(line):
+            raise AuditWriteError(f"anchor: short write: {n} of {len(line)} bytes")
+        os.fsync(fd)
+    except OSError as e:
+        raise AuditWriteError(f"anchor: {e}") from e
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def anchor_read(path: str, log: str, missing_ok: bool = True):
+    """[(seq, head), ...] for this log, in file order. EVERY line of the file must be valid
+    (also lines for other logs), and for this log seq must not go backwards nor change head at
+    the same seq; otherwise AnchorError. A missing file is [] if missing_ok, else AnchorError."""
+    key = os.path.realpath(log)
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        if missing_ok:
+            return []
+        raise AnchorError("anchor file not found") from None
+    except OSError as e:
+        raise AnchorError(f"anchor unreadable: {e}") from e
+    if raw and not raw.endswith(b"\n"):
+        raise AnchorError("anchor torn: last line has no 0x0A")
+    out = []
+    for n, line in enumerate(raw.split(b"\n")[:-1], 1):
+        try:
+            if b"\r" in line:
+                raise ValueError("0x0D byte")
+            d = json.loads(line.decode("utf-8"), object_pairs_hook=_no_dups, parse_constant=_reject_constant)
+            if (not isinstance(d, dict) or set(d) != {"seq", "head", "log"} or type(d["seq"]) is not int
+                    or d["seq"] < 0 or type(d["head"]) is not str or not _HEX64.match(d["head"])
+                    or type(d["log"]) is not str):
+                raise ValueError("wrong shape")
+        except (ValueError, RecursionError) as e:
+            raise AnchorError(f"anchor line {n}: {e}") from e
+        if d["log"] != key:
+            continue
+        if out and (d["seq"] < out[-1][0] or (d["seq"] == out[-1][0] and d["head"] != out[-1][1])):
+            raise AnchorError(f"anchor line {n}: seq goes backwards or head changes at the same seq")
+        out.append((d["seq"], d["head"]))
+    return out
+
+
 def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="python -m governance.audit")
