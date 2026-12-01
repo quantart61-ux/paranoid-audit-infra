@@ -3,8 +3,17 @@
    NORMAL -> DEGRADED after slow_n of last window_m soft-slow evals. DEGRADED -> NORMAL after clean_k clean evals.
    Any hard fault -> TRIPPED. TRIPPED -> RECOVERY_PENDING only on HUMAN_ACK. RECOVERY_PENDING -> NORMAL after clean_k clean evals; any slow/fault -> TRIPPED.
    Thresholds are defaults chosen by the author, adjustable.
-2. Audit log: governance/audit.py. JSONL, flock + O_APPEND, fsync per entry, mode 0600.
-   Fields: seq_id, monotonic_ns, wall_utc, event, prev_hash, entry_hash (SHA-256 chain).
-   NaN/Inf encoded as strings because orjson writes null. Write failure raises AuditWriteError -> caller must feed AUDIT_WRITE_FAILED to the breaker.
-   verify_chain detects edit, deletion, reorder. It cannot detect a full recompute by someone with write access.
-   Anchoring: `python -m governance.audit head FILE` prints the last seq and hash; store it outside the log and check with `verify FILE --expect-head HASH`. This detects tail truncation, which a bare chain cannot.
+2. Audit log (format v2): governance/audit.py. JSONL, flock + O_APPEND, fsync per entry, mode 0600; the parent directory is fsynced before the first record of an empty file.
+   Record = one JSON object per line with keys seq_id, monotonic_ns, wall_utc, event, prev_hash, v (always 2), plus entry_hash.
+   Hash: body_bytes = orjson.dumps(record without entry_hash, OPT_SORT_KEYS); entry_hash = sha256(prev_hash as ASCII || body_bytes); the first prev_hash is 64 ASCII '0' characters.
+   Line framing (identical in every language): the line is body_bytes[:-1] + `,"entry_hash":"<64 hex>"}` + one 0x0A. A line must end with exactly one 0x0A (no 0x0A at end of file = torn line); any 0x0D byte is rejected; blank lines are rejected. The verifier strips that 0x0A, matches the suffix anchored at the absolute end (Python `\Z`, never `$`), rebuilds body_bytes = line[:match.start()] + `}`, checks the hash on those raw bytes, and only then parses body_bytes. It never re-serializes.
+   Verifier parse: stdlib json with duplicate keys rejected at any depth, bare NaN/Infinity rejected, overflowing floats (1e999) rejected, integers kept exact (orjson.loads would turn integers above 64 bits into floats; do not use it here). The body must be an object without an entry_hash key and with v == 2.
+   Integers: the writer rejects, and the verifier rejects, any integer outside [-2^63, 2^63-1]. Readers must parse integers exactly (monotonic_ns passes 2^53 after about 104 days of uptime).
+   Non-finite floats are written as the one-key object {"$nf": "NaN" | "+Inf" | "-Inf"}, so a float NaN and the string "NaN" are different records. Any event key starting with `$`, at any depth (dicts in dicts, lists, tuples), is rejected by the writer (AuditWriteError). The verifier rejects any object with a `$` key except exactly the one-key {"$nf": <one of those three strings>} form.
+   Errors: every writer problem (OSError, undecodable event, integer out of range, `$` key, nesting too deep, torn or undecodable tail, a v1 tail) raises AuditWriteError before anything is written; the caller must feed AUDIT_WRITE_FAILED to the breaker in memory and must NOT try to log that transition to the broken file. The log is never auto-truncated or repaired; a human inspects it.
+   Tail read: if the file is not empty and its last byte is not 0x0A, AuditWriteError. Otherwise it reads backwards in chunks (4 KiB, doubling when a record is longer), so the cost does not grow with the file length.
+   verify_chain detects edit, deletion, reorder and malformed lines. It cannot detect a full recompute by someone with write access.
+   Anchoring: `python -m governance.audit head FILE` prints the last seq and hash; store it outside the log and check with `verify FILE --expect-head HASH`. This detects tail truncation, which a bare chain cannot. On a torn or undecodable log, `head` prints an error and exits 2; `verify` exits 1.
+   Writer rules added after review: a short os.write (fewer bytes than the line) is an AuditWriteError and leaves a torn tail that the next append refuses; `head` holds LOCK_SH while reading the tail; two event keys that become the same string after str() (e.g. 1 and "1") are an AuditWriteError.
+   v1 logs: `append` on a file whose last line is not a v2 record raises AuditWriteError (fail-closed). Nothing is converted, truncated or repaired, so a v1 log cannot be extended: start a new file for v2 records and keep the old file as it is.
+   Known residuals (not fixed): tuples and lists give the same record.

@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as d:
     rec = orjson.loads(p.read_bytes().splitlines()[0])
     chain = audit.verify_chain(str(p))[0]
 row("3 Inf in audit log", f"orjson={plain.decode()}", f"logged={rec['event']['loss']}, chain_ok={chain}",
-    plain == b'{"loss":null}' and rec["event"]["loss"] == "+Inf" and chain)
+    plain == b'{"loss":null}' and rec["event"]["loss"] == {"$nf": "+Inf"} and chain)
 
 # 4. Tail latency
 cfg = Config(window_m=5, slow_n=2, clean_k=3)

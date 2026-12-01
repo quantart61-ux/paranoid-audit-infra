@@ -1,0 +1,27 @@
+--- a/tests/unit/test_audit.py
++++ b/tests/unit/test_audit.py
+@@ -13,13 +13,13 @@
+ 
+ def test_sanitize_encodes_non_finite_as_strings():
+     out = audit.sanitize({"a": math.nan, "b": [math.inf, -math.inf, 1.5]})
+-    assert out == {"a": "NaN", "b": ["+Inf", "-Inf", 1.5]}
++    assert out == {"a": {"$nf": "NaN"}, "b": [{"$nf": "+Inf"}, {"$nf": "-Inf"}, 1.5]}
+ 
+ def test_nan_survives_in_log(tmp_path):
+     p = tmp_path / "a.jsonl"
+     audit.append(str(p), {"value": math.nan})
+     rec = orjson.loads(lines(p)[0])
+-    assert rec["event"]["value"] == "NaN"
++    assert rec["event"]["value"] == {"$nf": "NaN"}
+ 
+ def test_chain_links_and_verifies(tmp_path):
+     p = tmp_path / "a.jsonl"
+@@ -72,7 +72,7 @@
+                  st.text(max_size=20))
+ 
+ @settings(max_examples=100, deadline=None)
+-@given(st.lists(st.dictionaries(st.text(min_size=1, max_size=8), vals, max_size=4), min_size=1, max_size=15))
++@given(st.lists(st.dictionaries(st.text(min_size=1, max_size=8).filter(lambda k: not k.startswith("$")), vals, max_size=4), min_size=1, max_size=15))
+ def test_any_events_produce_valid_chain(tmp_path_factory, events):
+     p = tmp_path_factory.mktemp("h") / "a.jsonl"
+     for e in events:

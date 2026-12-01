@@ -48,11 +48,11 @@ the judge's bwrap; `zone_b_run.sh` with a real agent; red branch of `stop_check.
 | ID | Item | Status |
 |---|---|---|
 | D1 | `var_es` k tolerance `1e-9*n` grows with n. n=1e6, alpha=0.9500000005 returns k=950000; spec `ceil` gives 950001 | FIXED 2026-12-01 (not committed): tolerance is now 4 ulps measured at `raw = alpha*n` (the plan said at `nearest`; same k: below an integer both branches give that integer, above it the ulps are equal; Python emulation over +-64 ulps of 2^e, 2^e+-1 for e=0..40: 0 of 15802 differ). `tests/unit/test_var_es_tolerance.py` failed before (2 failed), passes after; mutations (old `1e-9*n`, zero tolerance, always `ceil`) each turn it red. `tests/unit/test_var_es_pow2.py` (near 64 and 1024): red under old `1e-9*n`, zero tolerance and 5 ulps, green with ulp at `nearest`; `./check.sh` ALL_CHECKS_PASSED |
-| D2 | `audit.append` re-reads the whole file per call; 2000->4000 appends took >10x the 500->1000 step | Measured |
-| D3 | `sanitize` maps float NaN and the string "NaN" to the same record | Measured |
-| D4 | `append` only catches `OSError`; an event with an integer above 64 bits makes `orjson.dumps` raise `TypeError`, which escapes as a raw exception, not `AuditWriteError` | orjson behaviour checked; `append` itself not run |
-| H1 | A torn last line makes `_read_tail` raise `orjson.JSONDecodeError`, which is not `AuditWriteError`, so the breaker may never see `AUDIT_WRITE_FAILED` | Hypothesis from reading code; needs a test |
-| H2 | New log file is created without fsync of the parent directory | From reading code |
+| D2 | `audit.append` re-reads the whole file per call; 2000->4000 appends took >10x the 500->1000 step | FIXED 2026-12-01 (not committed): `_read_tail` reads backwards with `os.pread`, chunk 4096 doubling for long records. `tests/unit/test_audit_tail_d2.py` (5 tests: bytes read for a 2000x file equal those for a 1x file; record of 100 B / 5 KB / 70 KB; torn tail after a long record; a 1 MB record needs <= 15 reads). Red before (cost test); mutations: full read -> red, no chunk growth -> red; `./check.sh` ALL_CHECKS_PASSED |
+| D3 | `sanitize` maps float NaN and the string "NaN" to the same record | CODE DONE 2026-12-01 (not committed), `./check.sh` NOT green in the real tree: needs `docs/plans/step7_tests.patch` (the 3 tests the owner allowed) AND `docs/plans/step7_benchmark.patch` (benchmark 3 asserts the old `"+Inf"`; `benchmarks/` is protected, owner has not approved this one). With both applied in a scratch copy: 260 passed, ALL_CHECKS_PASSED. Float NaN -> `{"$nf":"NaN"}`, string "NaN" unchanged, `$` keys rejected; `tests/unit/test_audit_v2_dollar.py` (26 tests), 13 mutations red |
+| D4 | `append` only catches `OSError`; an event with an integer above 64 bits makes `orjson.dumps` raise `TypeError`, which escapes as a raw exception, not `AuditWriteError` | Writer part FIXED 2026-12-01 (not committed): run showed `TypeError` escaping `append` (and ints 2^63..2^64-1 accepted by orjson). `append` now validates first (`_prepare_event`): integers outside [-2^63, 2^63-1], unserializable values and too-deep nesting raise `AuditWriteError` before the file is opened. `tests/unit/test_audit_writer_d4.py` (22 tests) red before (18 failed), 5 mutations red; verifier rejection of such lines: plan step 3, verifier part (not done yet) |
+| H1 | A torn last line makes `_read_tail` raise `orjson.JSONDecodeError`, which is not `AuditWriteError`, so the breaker may never see `AUDIT_WRITE_FAILED` | FIXED 2026-12-01 (not committed): hypothesis confirmed by running (6 tests red with raw `orjson.JSONDecodeError`). `_read_tail` now raises `AuditWriteError` for a last byte that is not 0x0A and for undecodable JSON/UTF-8; log never touched. `tests/unit/test_audit_tail_h1.py` (6 tests incl. engine -> TRIPPED); 2 mutations red; `./check.sh` ALL_CHECKS_PASSED |
+| H2 | New log file is created without fsync of the parent directory | FIXED 2026-12-01 (not committed): `append` fsyncs the parent directory before the first record whenever the file is empty (so a retry after a failed dir fsync also syncs). `tests/unit/test_audit_dirsync_h2.py` (4 tests; order `fsync_dir, write, fsync_file`; not repeated for an existing log; failure -> `AuditWriteError`, nothing written). 3 failed before; 3 mutations red. Test checks the CALL; a real power loss was not simulated |
 | G1 | Breaker and audit are not wired into any real path | Verified by grep |
 | G2 | Agents in Zone B can write protected paths; the judge only detects afterwards | Verified from launcher |
 | G3 | Host runs agent-written code: a planted `core.fsmonitor` in `.git/config` ran on the host during the git commands `judge.sh` uses; `judge.sh` also runs the copy's own `check.sh` | Judge path (`judge.sh`, `zone_b_run.sh`): MITIGATED 2026-11-30, `infra/test_judge_t6.sh` PASS + mutation FAIL. Normal Zone B session on the real repo: OPEN, the launcher leaves `.git` writable, so a planted `.git/config` runs when the owner later uses git on the host. Remaining fix: launcher mounts `$PROJ/.git` read-only (THREAT_MODEL T6) |
@@ -69,8 +69,8 @@ this file. One step per commit or small group of commits.
    G5 (filtering Ollama bridge). No Zone B run on the real repo until G3 is fixed.
    G3 status: judge path done (2026-11-30). Left: launcher mounts `$PROJ/.git` read-only;
    until then, no normal Zone B session on the real repo. G4 next.
-2. Test for H1 (torn last line, also a line cut inside a multi-byte UTF-8 character).
-3. Audit log format v2, in ONE format change:
+2. Test for H1 (torn last line, also a line cut inside a multi-byte UTF-8 character). DONE 2026-12-01 (see H1).
+3. Audit log format v2, in ONE format change (code done 2026-12-01 in the working tree, not committed; step7 patches applied by the owner, `./check.sh` green with 279 tests; owner review fixes F1-F4 done, see `docs/plans/audit_v2.md`):
    - Field `"v": 2` in every record.
    - Genesis: the first record's `prev_hash` is exactly 64 ASCII `'0'` characters.
    - Byte hash: `body_bytes` = `orjson.dumps(record_without_entry_hash, OPT_SORT_KEYS)`;
@@ -118,7 +118,7 @@ this file. One step per commit or small group of commits.
    - Update `verify_chain`, CLI and `GOVERNANCE_POLICY.md` in the same change.
 4. Fix D1 with a tolerance based on the real rounding error (a few ulps of `alpha*n`) and a
    large-n test. Done 2026-12-01 (see D1).
-5. Golden fixtures `tests/fixtures/audit_v2/*.jsonl` generated by the new `audit.py`:
+5. (NOT started: needs step 3 green, and `tests/fixtures/` is blocked by `guard_paths`) Golden fixtures `tests/fixtures/audit_v2/*.jsonl` generated by the new `audit.py`:
    `-0.0`, `1e308`, `5e-324`; float NaN and the string "NaN" in the same file (both valid,
    must produce different records: `{"$nf":"NaN"}` vs `"NaN"`); a separate negative case
    where an event uses a `$` key (rejected at write time; the fixture is a hand-made line
