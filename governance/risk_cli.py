@@ -38,8 +38,12 @@ def _reject(name):
 
 def _parse_state(raw: bytes):
     d = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dups, parse_constant=_reject)
-    if not isinstance(d, dict) or set(d) != _KEYS or d["v"] != 1 or type(d["v"]) is not int:
+    if not isinstance(d, dict) or not (_KEYS <= set(d) <= _KEYS | {"anchor"}) or d["v"] != 1 \
+            or type(d["v"]) is not int:
         raise ValueError("wrong shape or version")
+    bound = d.get("anchor")
+    if "anchor" in d and not (type(bound) is str and os.path.isabs(bound)):
+        raise ValueError("anchor must be an absolute path")
     if d["state"] not in {s.value for s in State}:
         raise ValueError("unknown state")
     if not isinstance(d["recent"], list) or any(type(x) is not bool for x in d["recent"]):
@@ -52,31 +56,41 @@ def _parse_state(raw: bytes):
                 type(wf[k]) is not t for k, t in _WF_KEYS.items()) or wf["failure_count"] < 1:
             raise ValueError("bad write_failure")
     return BreakerState(State(d["state"]), tuple(d["recent"]), d["clean_streak"],
-                        d["last_change_ns"]), wf
+                        d["last_change_ns"]), wf, bound
 
 
-def load_state(path: str):
-    """(BreakerState, pending write failure, error). Missing file = fresh NORMAL. Any other
-    problem (unreadable, corrupt, wrong shape) = TRIPPED plus the reason; never NORMAL."""
+def load_state_bound(path: str):
+    """(BreakerState, pending write failure, error, bound anchor real path or None). Missing file =
+    fresh NORMAL. Any other problem (unreadable, corrupt, wrong shape) = TRIPPED plus the reason;
+    never NORMAL. No `anchor` key = no anchor bound yet."""
     try:
         with open(path, "rb") as f:
             raw = f.read()
     except FileNotFoundError:
-        return BreakerState(), None, None
+        return BreakerState(), None, None, None
     except OSError as e:
-        return BreakerState(State.TRIPPED), None, f"state unreadable: {e}"
+        return BreakerState(State.TRIPPED), None, f"state unreadable: {e}", None
     try:
-        bs, wf = _parse_state(raw)
+        bs, wf, bound = _parse_state(raw)
     except (ValueError, UnicodeDecodeError, RecursionError) as e:
-        return BreakerState(State.TRIPPED), None, f"state corrupt: {e}"
-    return bs, wf, None
+        return BreakerState(State.TRIPPED), None, f"state corrupt: {e}", None
+    return bs, wf, None, bound
 
 
-def save_state(path: str, bs: BreakerState, wf: Optional[dict]) -> None:
-    """Atomic: temp file in the same directory, fsync, rename, fsync directory."""
-    data = json.dumps({"v": 1, "state": bs.state.value, "recent": list(bs.recent),
-                       "clean_streak": bs.clean_streak, "last_change_ns": bs.last_change_ns,
-                       "write_failure": wf}, sort_keys=True, allow_nan=False).encode() + b"\n"
+def load_state(path: str):
+    """(BreakerState, pending write failure, error); see load_state_bound."""
+    return load_state_bound(path)[:3]
+
+
+def save_state(path: str, bs: BreakerState, wf: Optional[dict], anchor: Optional[str] = None) -> None:
+    """Atomic: temp file in the same directory, fsync, rename, fsync directory. `anchor` (a real
+    absolute path) is stored in the same write, so binding happens only if the save succeeds."""
+    doc = {"v": 1, "state": bs.state.value, "recent": list(bs.recent),
+           "clean_streak": bs.clean_streak, "last_change_ns": bs.last_change_ns,
+           "write_failure": wf}
+    if anchor is not None:
+        doc["anchor"] = anchor
+    data = json.dumps(doc, sort_keys=True, allow_nan=False).encode() + b"\n"
     tmp = f"{path}.tmp.{os.getpid()}"
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -213,9 +227,23 @@ def _fail(msg: str) -> int:
     return EXIT_REFUSE
 
 
-def _save(eng: Engine, state: Optional[str]) -> None:
+def _save(eng: Engine, state: Optional[str], bound: Optional[str]) -> None:
     if state is not None:
-        save_state(state, eng.bs, eng.pending_write_failure)
+        save_state(state, eng.bs, eng.pending_write_failure, bound)
+
+
+def _binding(state: Optional[str], anchor: Optional[str]):
+    """(anchor real path to store in STATE or None, refusal text or None). If STATE already names
+    an anchor, the call must pass the same file (compared by real path); else nothing is touched.
+    Called before anything is written. A missing or corrupt STATE has no binding to enforce."""
+    if state is None:
+        return None, None
+    bound = load_state_bound(state)[3]
+    want = os.path.realpath(anchor) if anchor is not None else None
+    if bound is not None and want != bound:
+        got = f"got {want}" if want is not None else "got no --anchor"
+        return None, f"STATE is bound to anchor {bound}; {got}; nothing done"
+    return (bound if bound is not None else want), None
 
 
 def cmd_run(a) -> int:
@@ -230,6 +258,10 @@ def cmd_run(a) -> int:
     losses, bad = parse_losses(raw)
     try:
         with _Locked(a.state):
+            bound, refusal = _binding(a.state, a.anchor)
+            if refusal:
+                print(f"error: {refusal}", file=sys.stderr)
+                return EXIT_USAGE
             try:
                 eng, err, kind = _engine(a.log, a.state)
             except OSError as e:                       # the C library cannot be loaded
@@ -255,7 +287,7 @@ def cmd_run(a) -> int:
                 head = _head_line(eng, a.log, a.anchor)
                 failed = head is None
             try:
-                _save(eng, a.state)
+                _save(eng, a.state, bound)
             except StateError as e:
                 return _fail(str(e))
             if failed:
@@ -281,6 +313,10 @@ def cmd_ack(a) -> int:
         return EXIT_USAGE
     try:
         with _Locked(a.state):
+            bound, refusal = _binding(a.state, a.anchor)
+            if refusal:
+                print(f"error: {refusal}", file=sys.stderr)
+                return EXIT_USAGE
             try:
                 eng, err, kind = _engine(a.log, a.state)
             except OSError as e:
@@ -288,7 +324,7 @@ def cmd_ack(a) -> int:
             failed = bool(err and eng.record({"kind": kind, "reason": err}))
             aerr, afail = _guard_anchor(eng, a.anchor, a.log)
             if aerr:                               # never acknowledge on top of a log we do not trust
-                _save(eng, a.state)
+                _save(eng, a.state, bound)
                 print(f"state {eng.bs.state.value}")
                 print(f"error: {aerr}; refusing", file=sys.stderr)
                 return EXIT_REFUSE
@@ -301,7 +337,7 @@ def cmd_ack(a) -> int:
             if not failed:
                 head = _head_line(eng, a.log, a.anchor)
                 failed = head is None
-            _save(eng, a.state)
+            _save(eng, a.state, bound)
     except StateError as e:
         return _fail(str(e))
     print(f"state {eng.bs.state.value}")
