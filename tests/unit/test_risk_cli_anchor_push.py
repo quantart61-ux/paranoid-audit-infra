@@ -297,8 +297,18 @@ def test_timeout_is_a_failure_and_the_process_is_killed(capsys, env, monkeypatch
     assert f["exit"] is None and "timeout" in f["detail"]
     time.sleep(0.2)
     for f in (pidfile, pathlib.Path(f"{pidfile}.child")):      # the script and what it started
-        with pytest.raises(ProcessLookupError):
-            os.kill(int(f.read_text()), 0)
+        assert not _alive(int(f.read_text())), f"{f.name}: process still running after the timeout"
+
+
+def _alive(pid: int) -> bool:
+    """True if pid is a running process. A zombie (state Z) is dead: a killed child is reparented to
+    PID 1 and stays a zombie when PID 1 does not reap (seen in a container whose PID 1 is not an
+    init), so os.kill(pid, 0) alone would call it alive."""
+    try:
+        stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat[stat.rindex(")") + 2] != "Z"
 
 
 def test_script_is_the_repo_script_no_path_lookup_no_shell(capsys, env, monkeypatch):
