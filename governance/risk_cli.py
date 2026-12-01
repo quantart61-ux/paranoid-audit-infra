@@ -1,0 +1,303 @@
+"""Real path through Engine (plan step 6, G1): VaR/ES from a file, breaker state kept between
+processes, every decision in the audit log (v2). Exit codes: 0 ALLOW, 10 DEGRADE, 20 TRIPPED /
+REFUSE / any failure to log or save state, 2 bad invocation. See docs/GOVERNANCE_POLICY.md."""
+from __future__ import annotations
+import argparse, fcntl, hashlib, json, math, os, re, sys
+from typing import Optional
+from governance import audit
+from governance.breaker import Action, BreakerState, State
+from governance.engine import Engine
+
+EXIT_ALLOW, EXIT_DEGRADE, EXIT_REFUSE, EXIT_USAGE = 0, 10, 20, 2
+_NUM = re.compile(rb"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_WF_KEYS = {"failed_at_wall_utc": str, "failed_at_monotonic_ns": int, "reason": str,
+            "lost_event_kind": str, "failure_count": int}
+_KEYS = {"v", "state", "recent", "clean_streak", "last_change_ns", "write_failure"}
+
+
+class StateError(Exception):
+    pass
+
+
+def _is_int(x) -> bool:
+    return type(x) is int and x >= 0
+
+
+def _no_dups(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError(f"duplicate key {k!r}")
+        d[k] = v
+    return d
+
+
+def _reject(name):
+    raise ValueError(f"non-finite constant {name}")
+
+
+def _parse_state(raw: bytes):
+    d = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dups, parse_constant=_reject)
+    if not isinstance(d, dict) or set(d) != _KEYS or d["v"] != 1 or type(d["v"]) is not int:
+        raise ValueError("wrong shape or version")
+    if d["state"] not in {s.value for s in State}:
+        raise ValueError("unknown state")
+    if not isinstance(d["recent"], list) or any(type(x) is not bool for x in d["recent"]):
+        raise ValueError("recent must be a list of booleans")
+    if not _is_int(d["clean_streak"]) or not _is_int(d["last_change_ns"]):
+        raise ValueError("counters must be non-negative integers")
+    wf = d["write_failure"]
+    if wf is not None:
+        if not isinstance(wf, dict) or set(wf) != set(_WF_KEYS) or any(
+                type(wf[k]) is not t for k, t in _WF_KEYS.items()) or wf["failure_count"] < 1:
+            raise ValueError("bad write_failure")
+    return BreakerState(State(d["state"]), tuple(d["recent"]), d["clean_streak"],
+                        d["last_change_ns"]), wf
+
+
+def load_state(path: str):
+    """(BreakerState, pending write failure, error). Missing file = fresh NORMAL. Any other
+    problem (unreadable, corrupt, wrong shape) = TRIPPED plus the reason; never NORMAL."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return BreakerState(), None, None
+    except OSError as e:
+        return BreakerState(State.TRIPPED), None, f"state unreadable: {e}"
+    try:
+        bs, wf = _parse_state(raw)
+    except (ValueError, UnicodeDecodeError, RecursionError) as e:
+        return BreakerState(State.TRIPPED), None, f"state corrupt: {e}"
+    return bs, wf, None
+
+
+def save_state(path: str, bs: BreakerState, wf: Optional[dict]) -> None:
+    """Atomic: temp file in the same directory, fsync, rename, fsync directory."""
+    data = json.dumps({"v": 1, "state": bs.state.value, "recent": list(bs.recent),
+                       "clean_streak": bs.clean_streak, "last_change_ns": bs.last_change_ns,
+                       "write_failure": wf}, sort_keys=True, allow_nan=False).encode() + b"\n"
+    tmp = f"{path}.tmp.{os.getpid()}"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        dfd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError as e:
+        raise StateError(f"cannot save state: {e}") from e
+
+
+def parse_losses(raw: bytes):
+    """One decimal number per line. Anything else becomes NaN (never skipped, never guessed), so
+    the engine rejects it. Returns (values, count of bad lines)."""
+    vals, bad = [], 0
+    for line in raw.splitlines():
+        s = line.strip()
+        if _NUM.fullmatch(s):
+            vals.append(float(s))   # 1e999 -> inf: the engine rejects it
+        else:
+            vals.append(float("nan"))
+            bad += 1
+    return vals, bad
+
+
+def exit_code(action: Action) -> int:
+    return {Action.ALLOW: EXIT_ALLOW, Action.CAP_EXPOSURE: EXIT_DEGRADE}.get(action, EXIT_REFUSE)
+
+
+class _Locked:
+    """Exclusive non-blocking lock on STATE.lock: two runs must not overwrite each other."""
+    def __init__(self, state: Optional[str]):
+        self.state, self.fd = state, None
+
+    def __enter__(self):
+        if self.state is None:
+            return self
+        try:
+            self.fd = os.open(self.state + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            if self.fd is not None:
+                os.close(self.fd)
+            raise StateError(f"state busy or lock failed: {e}") from e
+        return self
+
+    def __exit__(self, *a):
+        if self.fd is not None:
+            os.close(self.fd)
+
+
+def _log_nonempty(log: str) -> bool:
+    """True if the log may hold records. Any doubt (stat error, size > 0) counts as non-empty."""
+    try:
+        return os.stat(log).st_size > 0
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _engine(log: str, state: Optional[str]):
+    """Returns (engine, error reason or None, kind of the log record to write for it)."""
+    eng = Engine(log)
+    err, kind = None, "STATE_UNREADABLE"
+    if state is not None:
+        bs, wf, err = load_state(state)
+        if err is None and not os.path.exists(state) and _log_nonempty(log):
+            bs, err, kind = BreakerState(State.TRIPPED), "state file missing but the log has records", "STATE_MISSING"
+        eng.restore(bs, wf)
+    return eng, err, kind
+
+
+def _head_line(log: str) -> str:
+    seq, h = audit.head(log)
+    return f"head {seq} {h}"
+
+
+def _fail(msg: str) -> int:
+    print(f"error: {msg}", file=sys.stderr)
+    return EXIT_REFUSE
+
+
+def _save(eng: Engine, state: Optional[str]) -> None:
+    if state is not None:
+        save_state(state, eng.bs, eng.pending_write_failure)
+
+
+def cmd_run(a) -> int:
+    if not (math.isfinite(a.alpha) and 0.0 < a.alpha < 1.0):
+        print("error: --alpha must be a finite number with 0 < alpha < 1", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        raw = sys.stdin.buffer.read() if a.losses == "-" else open(a.losses, "rb").read()
+    except OSError as e:
+        print(f"error: cannot read losses: {e}", file=sys.stderr)
+        return EXIT_USAGE
+    losses, bad = parse_losses(raw)
+    try:
+        with _Locked(a.state):
+            try:
+                eng, err, kind = _engine(a.log, a.state)
+            except OSError as e:                       # the C library cannot be loaded
+                return _fail(f"engine unavailable: {e}")
+            failed = False
+            if err:
+                failed |= bool(eng.record({"kind": kind, "reason": err}))
+            res = eng.evaluate(losses, a.alpha)
+            failed |= bool(res.note == "audit write failed")
+            emit = res.var is not None and not failed
+            failed |= bool(eng.record({
+                "kind": "RUN", "input_sha256": hashlib.sha256(raw).hexdigest(), "alpha": a.alpha, "n": len(losses), "bad_lines": bad,
+                "result_kind": res.kind.value if res.kind else None, "note": res.note,
+                "var": res.var if emit else None, "es": res.es if emit else None,
+                "state": res.state.value, "action": res.action.value}))
+            action = res.action
+            head = None
+            if not failed:
+                try:
+                    head = _head_line(a.log)
+                except (OSError, audit.AuditWriteError) as e:
+                    failed = True
+                    print(f"error: head unavailable: {e}", file=sys.stderr)
+            try:
+                _save(eng, a.state)
+            except StateError as e:
+                return _fail(str(e))
+            if failed:
+                action = Action.NO_NEW_EXPOSURE
+                print("error: audit write failed or head unavailable; refusing", file=sys.stderr)
+    except StateError as e:
+        return _fail(str(e))
+    show = action in (Action.ALLOW, Action.CAP_EXPOSURE) and res.var is not None
+    print(f"var {res.var!r}" if show else "var none")
+    print(f"es {res.es!r}" if show else "es none")
+    print(f"state {eng.bs.state.value}")
+    print(f"action {action.value}")
+    print(f"bad_lines {bad}")
+    if head:
+        print(head)
+    return exit_code(action)
+
+
+def cmd_ack(a) -> int:
+    who = a.by.strip()
+    if not who:
+        print("error: --by must not be empty", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        with _Locked(a.state):
+            try:
+                eng, err, kind = _engine(a.log, a.state)
+            except OSError as e:
+                return _fail(f"engine unavailable: {e}")
+            failed = bool(err and eng.record({"kind": kind, "reason": err}))
+            if eng.bs.state is not State.TRIPPED:
+                print(f"error: state is {eng.bs.state.value}, not TRIPPED; nothing done",
+                      file=sys.stderr)
+                return EXIT_USAGE
+            failed |= bool(eng.acknowledge(who))
+            head = None
+            if not failed:
+                try:
+                    head = _head_line(a.log)
+                except (OSError, audit.AuditWriteError) as e:
+                    failed = True
+                    print(f"error: head unavailable: {e}", file=sys.stderr)
+            _save(eng, a.state)
+    except StateError as e:
+        return _fail(str(e))
+    print(f"state {eng.bs.state.value}")
+    if failed:
+        print("error: audit write failed; state is still TRIPPED", file=sys.stderr)
+        return EXIT_REFUSE
+    print(head)
+    return EXIT_ALLOW
+
+
+def cmd_verify(a) -> int:
+    try:
+        ok, msg = audit.verify_chain(a.log, a.expect_head)
+    except (OSError, audit.AuditWriteError, ValueError) as e:
+        return _fail(str(e))
+    print(msg)
+    return EXIT_ALLOW if ok else EXIT_REFUSE
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m governance.risk_cli")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--losses", required=True)
+    r.add_argument("--alpha", required=True, type=float)
+    r.add_argument("--log", required=True)
+    r.add_argument("--state")
+    k = sub.add_parser("ack")
+    k.add_argument("--log", required=True)
+    k.add_argument("--state", required=True)
+    k.add_argument("--by", required=True)
+    v = sub.add_parser("verify")
+    v.add_argument("--log", required=True)
+    v.add_argument("--expect-head")
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as e:
+        return int(e.code or 0)
+    return {"run": cmd_run, "ack": cmd_ack, "verify": cmd_verify}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

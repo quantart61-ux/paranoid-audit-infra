@@ -17,3 +17,21 @@
    Writer rules added after review: a short os.write (fewer bytes than the line) is an AuditWriteError and leaves a torn tail that the next append refuses; `head` holds LOCK_SH while reading the tail; two event keys that become the same string after str() (e.g. 1 and "1") are an AuditWriteError.
    v1 logs: `append` on a file whose last line is not a v2 record raises AuditWriteError (fail-closed). Nothing is converted, truncated or repaired, so a v1 log cannot be extended: start a new file for v2 records and keep the old file as it is.
    Known residuals (not fixed): tuples and lists give the same record.
+
+3. Real path: `python -m governance.risk_cli` (governance/risk_cli.py; plan step 6, G1).
+   - `run --losses FILE|- --alpha A --log LOG [--state STATE]`: one decimal number per line (`[+-]digits[.digits][e+-digits]`). A line that is not such a number (text, empty, `nan`, `1_0`, `1,2`, a header, bad UTF-8) is never skipped or guessed: it becomes NaN, the kernel rejects it (rc 1), the breaker goes TRIPPED. `1e999` becomes inf and is rejected the same way. `--alpha` must be finite with 0 < alpha < 1, else exit 2 and nothing is touched.
+   - Every run appends one `RUN` record (input_sha256, alpha, n, bad_lines, result kind, var, es, state, action) to LOG, in addition to the transition records the engine writes. If any append fails, the breaker goes TRIPPED in memory, nothing is served (`var none`), no `head` line is printed, exit 20.
+   - STATE (JSON, v 1: state, recent, clean_streak, last_change_ns, write_failure) is read before and written after each run: temp file in the same directory, fsync, rename, fsync of the directory; an exclusive non-blocking lock on `STATE.lock` stops two runs from overwriting each other (busy = exit 20). A missing STATE is a fresh NORMAL only if LOG is absent or empty; if LOG already has bytes, the state was lost: TRIPPED, a `STATE_MISSING` record is logged, and `ack` is needed like for any TRIPPED. An unreadable or invalid STATE is TRIPPED (never NORMAL), is logged as `STATE_UNREADABLE`, and the file is replaced by a valid TRIPPED state. A pending audit write failure is saved in STATE so that a later `ack` can back-fill it. If STATE cannot be saved, exit 20 and nothing is served. Without `--state` nothing persists between runs.
+   - `ack --log LOG --state STATE --by NAME`: Engine.acknowledge on the saved state (TRIPPED -> RECOVERY_PENDING, back-fill first if a write failure is pending). Exit 0 if done and logged; 20 if the log write failed (state stays TRIPPED); 2 if the state is not TRIPPED or NAME is empty.
+   - `verify --log LOG [--expect-head HASH]`: verify_chain. Exit 0 ok; 20 if verification fails or the log cannot be read.
+   - After a successful write the commands print `head SEQ HASH` (the real tail of LOG). Store it outside the log (see Anchoring).
+   - Exit codes of `run`:
+
+     | Code | Meaning |
+     |---|---|
+     | 0 | ALLOW (NORMAL): var and es printed |
+     | 10 | DEGRADE (DEGRADED, CAP_EXPOSURE): var and es printed, the caller must cap exposure |
+     | 20 | TRIPPED, RECOVERY_PENDING, REFUSE (NO_NEW_EXPOSURE), or any failure to log, save state, lock, or load the C library: `var none`, `es none` |
+     | 2 | bad invocation (arguments, unreadable losses file, `ack` on a state that is not TRIPPED) |
+
+   - Known residuals: deleting STATE and LOG together (or pointing `--state` at a new path with a new LOG) still gives a fresh NORMAL; the engine's default deadlines (soft 1 ms, hard 10 ms) apply, so a very large input trips the breaker by latency (n = 1e6 measured 18.9 ms in the kernel alone, 2026-12-01); `monotonic_ns` in STATE is not comparable across reboots (it is stored, not used in decisions); the RUN record's `input_sha256` is the SHA-256 of the exact input bytes read.

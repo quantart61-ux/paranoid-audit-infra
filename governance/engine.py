@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional, Sequence
 from governance import audit
 from governance.breaker import (Action, BreakerState, Config, HARD_FAULTS,
-                                Kind, State, step)
+                                Kind, State, _action, step)
 
 _D = ctypes.c_double
 _PD = ctypes.POINTER(_D)
@@ -71,6 +71,28 @@ class Engine:
                 self.bs, self.action = step(self.bs, Kind.AUDIT_WRITE_FAILED, now_ns, self.cfg)
                 note = "audit write failed"
         return note
+
+    @property
+    def pending_write_failure(self) -> Optional[dict]:
+        return self._write_failure
+
+    def restore(self, bs: BreakerState, write_failure: Optional[dict]) -> None:
+        """Load persisted state (used by the CLI between processes)."""
+        self.bs = bs
+        self.action = _action(bs.state)
+        self._write_failure = write_failure
+
+    def record(self, event: dict) -> str:
+        """Log an event that is not a transition (e.g. one decision). A failed write is treated
+        like any audit failure: remembered, breaker -> TRIPPED, returns "audit write failed"."""
+        try:
+            audit.append(self.audit_path, event)
+        except audit.AuditWriteError as e:
+            now = self.clock()
+            self._remember_failure(now, str(e), str(event.get("kind", "RECORD")))
+            self.bs, self.action = step(self.bs, Kind.AUDIT_WRITE_FAILED, now, self.cfg)
+            return "audit write failed"
+        return ""
 
     def acknowledge(self, who: str = "operator") -> str:
         if self._write_failure is not None:
