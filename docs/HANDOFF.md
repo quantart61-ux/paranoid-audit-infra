@@ -38,6 +38,10 @@ the source wins and this page must be fixed.
   (a "12 skipped" run is a dead database, not a result).
 - Always judge a test run by its exit code, never by a grep of the summary line (a hidden
   "Test Files 1 failed" once produced a wrong "150/150").
+- Since about 17:10 UTC on 2026-12-02, pushes and PRs made from a Claude session do NOT start
+  GitHub Actions (the owner's own push does; not a GitHub incident, not billing). To start CI on a
+  branch Claude pushed, the owner pushes an empty commit (`git commit --allow-empty -m "ci: trigger"`).
+  Merge rule is unchanged: every required check green on the PR's head commit.
 - Owner's WSL: `dm_flakey` available (power-loss test runs there with sudo); Claude Code there runs in a
   sandbox with `.git` read-only; owner scripts run outside it only by exact absolute path.
 
