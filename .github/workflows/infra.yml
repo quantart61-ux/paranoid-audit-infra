@@ -1,7 +1,7 @@
 # Runs the infra/ tests that need bubblewrap (zone launchers, T6-safe judge, judge mode, residuals,
 # isolation) on a GitHub runner, with a FAKE Ollama (a tiny HTTP server on 127.0.0.1:11434) and a
 # FAKE OpenCode binary (prints a version). It checks the launchers' isolation, not the models.
-# Not a required check yet: it becomes one after it has been green for a while.
+# Required check of ruleset protect-main (with `check`) since 2026-12-02.
 name: infra
 
 on:
