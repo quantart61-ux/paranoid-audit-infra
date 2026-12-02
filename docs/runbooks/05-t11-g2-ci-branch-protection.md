@@ -240,6 +240,40 @@ The owner re-runs all three on WSL after installing (`infra/install.sh`).
 Still not covered: an agent running outside the launcher; what the judge does with paths opened by
 `ZONE_B_ALLOW` (it must be given the same `--allow`).
 
+### 2.4 Zone A: empty `$HOME` and a cleared environment (T4, 2026-12-02)
+Found while reading `infra/launchers/zone-a`: it bound `/` read-only and masked only `~/.ssh` and
+`/mnt/c`, and it passed the caller's environment. So the Zone A agent could READ everything in
+`$HOME`, including the `gh` token in `~/.config/gh/hosts.yml` (created on 2026-12-02 for `gh`), other
+tools' data and shell history. T3 still stopped it from sending anything out, so this was one layer,
+not two. Fix (same model as Zone B): `--tmpfs "$HOME"`, then only the vault, the run dir with the
+bridge socket, the OpenCode dirs (from `~/.vault_opencode`), `~/.opencode/bin` (read-only) and
+`~/.gitconfig` (read-only) come back; `--clearenv` with HOME, USER, PATH, LANG, TERM, COLORTERM.
+
+`infra/test_zone_a_launcher.sh [LAUNCHER]` (outside any sandbox, Ollama running):
+| Check | Expects |
+|---|---|
+| A1 | `GITHUB_TOKEN`, `GH_TOKEN`, `OPENROUTER_API_KEY` set by the caller are not in the agent's env |
+| A2 | `~/.config/gh`, `~/.git-credentials`, `~/.ssh`, `~/.bash_history`, `~/.claude`, `~/tools`, `~/projects`, `~/paranoid-anchors`, `~/.local/state/paranoid`, `~/.profile` do not exist inside |
+| A3 | the vault is readable and writable |
+| A4, A4b | OpenCode binary read-only; `opencode --version` runs |
+| A5, A5b | no name resolution, raw IP unreachable |
+| A6 | the bridge answers `/api/tags` on 127.0.0.1:11434 |
+| A7, A8 | `/mnt/c` empty; host `/dev/shm` not visible |
+
+Results (Claude, container, fake `$HOME` with a fake token file, fake Ollama on 11434, no OpenCode):
+new launcher 9/10 (A4b: OpenCode not installed); old launcher 7/10, failing A1 (caller secrets in the
+env), A2 (all ten paths visible) and A4b; the old launcher printed the fake `hosts.yml` contents.
+Mutations of the new launcher: no `--clearenv` -> A1 red; no `--tmpfs "$HOME"` -> A2 red. A first
+version also added `--tmpfs /dev/shm`; removing it changed nothing (`bwrap --dev` already gives a
+private `/dev/shm`), so it was dropped and A8 kept as a regression check.
+Owner step after merge: `infra/install.sh`, then `infra/test_zone_a_launcher.sh` and
+`infra/isolation_tests.sh` on WSL (not run by Claude).
+
+Fix found by Claude Code reviewing the test (2026-12-02): with Ollama down, zone-a does not start and
+the "must fail" probes A2, A4, A5, A5b and A8 all printed PASS (reproduced: 5 false PASS). The test
+now starts with A0 (`zone-a` must run `echo`), else it stops with exit 2; A3 uses the absolute vault
+path. With Ollama down: exit 2, `passed=0 failed=1`; with it up: 11 checks.
+
 ## 3. CI: `.github/workflows/check.yml`
 Added in `a9016e7`, merged by PR #1 (`b024b59`).
 - Triggers: `pull_request`, and `push` to `main`.
@@ -255,6 +289,22 @@ Added in `a9016e7`, merged by PR #1 (`b024b59`).
 - Open: `actions/checkout@v4` is a movable tag; pin it to a commit SHA. I did not look up a SHA
   (no network lookup was made).
 - The result of the GitHub run for PR #1 was not seen by Claude.
+
+### 3.1 The bubblewrap tests in CI (`infra.yml`, 2026-12-02)
+They need what the owner's WSL has, so the runner is set up the same way, step by step, with each
+problem found by a failing run:
+| Run | Failure | Fix |
+|---|---|---|
+| 1 | `FAIL A0 zone-a does not start` (the precondition from #24 stopped the test: no false PASS) | `sudo mkdir -p /mnt/c`: the launchers mount a tmpfs over `/mnt/c`, which does not exist on the runner and cannot be created under the read-only `/` |
+| 2 | `FAIL R6 ./check.sh not green in judge mode` | a real copy of the repo at `~/projects/paranoid-audit-infra`, not a symlink: zone-b hides `$HOME`, so a venv created under the workspace path lost its interpreter |
+| 3 | `fatal: invalid object name '9fc2474'` in `test_judge_t6.sh` | `fetch-depth: 0`: the test replays the attack on the old judge commit |
+| 4 | none: zone A 11/11, zone B 12/12, judge mode 20/20, residuals 32/32, T6 PASS, isolation 5/5 | |
+Also needed: `apt install bubblewrap socat jq`, `sysctl kernel.apparmor_restrict_unprivileged_userns=0`
+(Ubuntu 24.04 restricts unprivileged user namespaces), a fake Ollama (small HTTP server on
+127.0.0.1:11434) and a fake `~/.opencode/bin/opencode`. Mutation on CI: a branch with zone-a
+without `--clearenv` gave `FAIL A1 caller secrets leak into zone-a env` and a red job.
+Not in CI: `infra/test_ollama_bridge.sh` (real Ollama). `infra` can be added to `protect-main` as a
+required status check once it has stayed green.
 
 ## 4. Branch protection
 Ruleset `protect-main` (Settings -> Rules -> Rulesets), Enforcement: Active, bypass list empty,

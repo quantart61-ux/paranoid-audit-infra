@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Zone A launcher: local model only, no network. THREAT_MODEL T2, T3, T4.
+# T4: $HOME is an empty tmpfs; only the vault, the OpenCode dirs (rebound to ~/.vault_opencode) and
+# ~/.gitconfig (read-only) come back, and the environment is cleared to an allow-list, so the
+# agent cannot read other credentials on this machine (gh token, other tools, shell history).
 # The only way out is a Unix socket to ~/bin/ollama-bridge, which forwards only chat,
 # generate and model listing to Windows Ollama (T3). The bridge runs from ~/bin, not from the
 # repo, so a Zone B agent that edits the repo cannot change what runs here.
@@ -16,9 +19,17 @@ BR=$!; trap 'kill $BR 2>/dev/null || true; rm -f "$SOCK"' EXIT
 for _ in $(seq 50); do [ -S "$SOCK" ] && break; sleep 0.1; done
 [ -S "$SOCK" ] || { echo "ollama-bridge khong khoi dong (xem $LOG)"; exit 1; }
 if [ $# -eq 0 ]; then set -- opencode; fi
+mkdir -p "$HOME/.opencode/bin"
+EXTRA=()
+if [ -f "$HOME/.gitconfig" ]; then EXTRA+=(--ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig"); fi
+ENVS=(--setenv HOME "$HOME" --setenv USER "${USER:-$(id -un)}"
+      --setenv PATH "$HOME/.opencode/bin:/usr/local/bin:/usr/bin:/bin"
+      --setenv LANG "${LANG:-C.UTF-8}" --setenv TERM "${TERM:-xterm-256color}")
+if [ -n "${COLORTERM:-}" ]; then ENVS+=(--setenv COLORTERM "$COLORTERM"); fi
 bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
   --unshare-net --unshare-pid --die-with-parent \
-  --tmpfs /mnt/c --tmpfs "$HOME/.ssh" \
+  --tmpfs /mnt/c --tmpfs "$HOME" \
+  "${EXTRA[@]}" \
   --bind "$VAULT" "$VAULT" --bind "$RUN" "$RUN" \
   --bind "$V/config" "$HOME/.config/opencode" \
   --bind "$V/data"   "$HOME/.local/share/opencode" \
@@ -26,5 +37,6 @@ bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
   --bind "$V/cache"  "$HOME/.cache/opencode" \
   --bind "$V/dotopencode" "$HOME/.opencode" \
   --ro-bind "$HOME/.opencode/bin" "$HOME/.opencode/bin" \
+  --clearenv "${ENVS[@]}" \
   --chdir "$VAULT" \
   bash -c 'socat TCP-LISTEN:11434,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:"$1" & sleep 0.3; shift; exec "$@"' _ "$SOCK" "$@"

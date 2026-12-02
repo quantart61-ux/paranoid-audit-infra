@@ -20,6 +20,27 @@ RE_ALIGNAS = re.compile(r"\balignas\s*\(")
 RE_EXTERN_C = re.compile(r'extern\s+"C"')
 RE_THROW = re.compile(r"\bthrow\b")
 RE_IGNORE = re.compile(r"audit-gate:\s*ignore\s+(AG\d+)")
+RE_TRANSPARENT = re.compile(r'(extern\s+"C?"|\bnamespace(\s+[A-Za-z_]\w*)?)\s*$')
+
+
+def _function_ids(code: str) -> List[int]:
+    """Per character of `code` (comments and strings already blanked): the id of the outermost
+    function-like block it is in, or 0 outside any. `extern "C" {` and `namespace x {` blocks are
+    transparent, so the functions inside them get their own ids."""
+    ids, stack, cur, nxt = [], [], 0, 0
+    for i, c in enumerate(code):
+        if c == "{":
+            before = code[max(0, i - 200):i]
+            kind = "T" if RE_TRANSPARENT.search(before) else "B"
+            stack.append(kind)
+            if kind == "B" and stack.count("B") == 1:
+                nxt += 1
+                cur = nxt
+        ids.append(cur)
+        if c == "}" and stack:
+            if stack.pop() == "B" and stack.count("B") == 0:
+                cur = 0
+    return ids
 
 
 @dataclass(frozen=True)
@@ -162,10 +183,24 @@ def _scan_text(path: pathlib.Path, text: str) -> List[Finding]:
         has_check = bool(RE_FINITE.search(joined))
         bare_ok = bool(RE_USING_STD.search(joined))
         exposes_c = bool(RE_EXTERN_C.search("\n".join(_cpp_code_lines(text, blank_strings=False))))
+        fid = _function_ids(joined)
+        starts, pos = [], 0
+        for c in code:
+            starts.append(pos)
+            pos += len(c) + 1
+        checks = [(m.start(), fid[m.start()]) for m in RE_FINITE.finditer(joined)]
         for n, c in enumerate(code[:len(lines)], 1):
-            if not has_check and (RE_SORT.search(c) or (bare_ok and RE_SORT_BARE.search(c))):
+            m = RE_SORT.search(c) or (bare_ok and RE_SORT_BARE.search(c))
+            if not m:
+                pass
+            elif not has_check:
                 out.append(Finding("AG004", "error", str(path), n,
                                    "sort/select without any isfinite check in file (NaN breaks ordering)"))
+            else:
+                at = starts[n - 1] + m.start()
+                if not any(p < at and f == fid[at] and f != 0 for p, f in checks):
+                    out.append(Finding("AG004", "error", str(path), n,
+                                       "sort/select without an isfinite check earlier in the same function"))
             if exposes_c and RE_ALIGNAS.search(c):
                 out.append(Finding("AG005", "warning", str(path), n,
                                    "alignas in a file exposing extern C (keep ABI structs naturally aligned)"))

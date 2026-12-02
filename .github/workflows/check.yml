@@ -1,8 +1,8 @@
 # Runs the full gate (./check.sh: build, tests, ASan/UBSan, zero-allocation, audit-gate,
 # benchmarks, launcher syntax) on every pull request and on main.
-# Not run here (they need the owner's WSL, bubblewrap and Ollama): infra/isolation_tests.sh,
-# infra/test_zone_b_launcher.sh, infra/test_zone_b_judge_mode.sh, infra/test_ollama_bridge.sh,
-# infra/test_judge_t6.sh. Their results are pasted into the pull request by the owner.
+# The bubblewrap tests under infra/ run in a separate workflow, infra.yml (fake Ollama and OpenCode).
+# Still only on the owner's WSL: infra/test_ollama_bridge.sh (real Ollama) and anything that needs
+# real models or real OpenCode.
 name: check
 
 on:

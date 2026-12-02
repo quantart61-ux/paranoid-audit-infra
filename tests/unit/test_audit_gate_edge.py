@@ -11,6 +11,8 @@ EXPECTED = {
     ("build.sh", 5, "AG001"),
     ("note.py", 1, "AG001"),
     ("pragma.cpp", 1, "AG001"),
+    ("sort_a.cpp", 4, "AG004"),
+    ("sort_b.cpp", 3, "AG004"),
     ("sort_d.cpp", 3, "AG004"),
     ("log_alias.py", 3, "AG003"),
     ("log_comment.py", 4, "AG003"),
@@ -27,7 +29,7 @@ def test_edge_findings_are_exactly_the_expected_set():
 
 def test_known_limits_stay_silent_and_are_documented():
     names = {n for n, _, _ in found()}
-    assert not names & {"sort_a.cpp", "sort_b.cpp", "sort_c.cpp"}
+    assert not names & {"sort_c.cpp"}
 
 
 def test_string_mention_is_a_known_false_positive():
