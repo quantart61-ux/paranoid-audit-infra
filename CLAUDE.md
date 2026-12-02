@@ -74,6 +74,11 @@ A task is done only when ALL of these hold, and you show the output:
   with `scripts/ship.sh`. The reviewing Claude session may push a feature branch and open a pull
   request; it never runs `gh pr merge`.
 - Explain every shell command in one line before running it.
+- Owner scripts outside the sandbox: the six scripts in `.claude/settings.json`
+  `sandbox.excludedCommands` run outside the sandbox only when the Bash command is EXACTLY their
+  absolute path, alone: no arguments, no `; echo`, no `&&`, no `cd`, no redirection. Anything added
+  keeps the command in the sandbox, where these scripts fail. Run them only when the owner asks;
+  an `ask` rule for each makes Claude Code prompt the owner before every run.
 
 ## 7. Git
 - Small commits, one logical change each, message format `type: what` (feat, fix, test, docs).
