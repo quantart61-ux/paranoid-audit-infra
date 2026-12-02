@@ -232,6 +232,35 @@ The owner re-runs all three on WSL after installing (`infra/install.sh`).
 Still not covered: an agent running outside the launcher; what the judge does with paths opened by
 `ZONE_B_ALLOW` (it must be given the same `--allow`).
 
+### 2.4 Zone A: empty `$HOME` and a cleared environment (T4, 2026-12-02)
+Found while reading `infra/launchers/zone-a`: it bound `/` read-only and masked only `~/.ssh` and
+`/mnt/c`, and it passed the caller's environment. So the Zone A agent could READ everything in
+`$HOME`, including the `gh` token in `~/.config/gh/hosts.yml` (created on 2026-12-02 for `gh`), other
+tools' data and shell history. T3 still stopped it from sending anything out, so this was one layer,
+not two. Fix (same model as Zone B): `--tmpfs "$HOME"`, then only the vault, the run dir with the
+bridge socket, the OpenCode dirs (from `~/.vault_opencode`), `~/.opencode/bin` (read-only) and
+`~/.gitconfig` (read-only) come back; `--clearenv` with HOME, USER, PATH, LANG, TERM, COLORTERM.
+
+`infra/test_zone_a_launcher.sh [LAUNCHER]` (outside any sandbox, Ollama running):
+| Check | Expects |
+|---|---|
+| A1 | `GITHUB_TOKEN`, `GH_TOKEN`, `OPENROUTER_API_KEY` set by the caller are not in the agent's env |
+| A2 | `~/.config/gh`, `~/.git-credentials`, `~/.ssh`, `~/.bash_history`, `~/.claude`, `~/tools`, `~/projects`, `~/paranoid-anchors`, `~/.local/state/paranoid`, `~/.profile` do not exist inside |
+| A3 | the vault is readable and writable |
+| A4, A4b | OpenCode binary read-only; `opencode --version` runs |
+| A5, A5b | no name resolution, raw IP unreachable |
+| A6 | the bridge answers `/api/tags` on 127.0.0.1:11434 |
+| A7, A8 | `/mnt/c` empty; host `/dev/shm` not visible |
+
+Results (Claude, container, fake `$HOME` with a fake token file, fake Ollama on 11434, no OpenCode):
+new launcher 9/10 (A4b: OpenCode not installed); old launcher 7/10, failing A1 (caller secrets in the
+env), A2 (all ten paths visible) and A4b; the old launcher printed the fake `hosts.yml` contents.
+Mutations of the new launcher: no `--clearenv` -> A1 red; no `--tmpfs "$HOME"` -> A2 red. A first
+version also added `--tmpfs /dev/shm`; removing it changed nothing (`bwrap --dev` already gives a
+private `/dev/shm`), so it was dropped and A8 kept as a regression check.
+Owner step after merge: `infra/install.sh`, then `infra/test_zone_a_launcher.sh` and
+`infra/isolation_tests.sh` on WSL (not run by Claude).
+
 ## 3. CI: `.github/workflows/check.yml`
 Added in `a9016e7`, merged by PR #1 (`b024b59`).
 - Triggers: `pull_request`, and `push` to `main`.

@@ -143,6 +143,7 @@ this file. One step per commit or small group of commits.
    affected.
 
 ## 3b. Open items (kept accurate; none is started)
+- DONE 2026-12-02 (T4): Zone A launcher hides `$HOME` (tmpfs, only the vault, OpenCode dirs and `~/.gitconfig` come back) and clears the environment; `infra/test_zone_a_launcher.sh` (10 checks; A4b needs OpenCode), runbook 05 section 2.4. Owner re-run on WSL pending.
 - DONE 2026-12-02 (task 9, `docs/plans/task9.md`): Stop hook counts an attempt only when the tree changed, hard cap 10 blocks, give-up shown via `systemMessage`, append-only log `~/.claude/stop_check.log`, state dir fixed (not `$TMPDIR`, review finding). Not verified: that `systemMessage` is displayed in a live session.
 - Fixture for an overflowing float literal such as `1e999`: generator DONE 2026-12-01 (`float_overflow_literal`, `float_overflow_negative`; mutation `parse_float=float` goes red on exactly these two in a scratch copy, `docs/plans/task8.md`). Owner step DONE 2026-12-01: the 2 fixtures and the new manifest are in `tests/fixtures/audit_v2/` (13 files; the 11 old ones checked byte-identical with `cmp` before copying), count changed to 13 in both copies of the golden test.
 - DONE 2026-12-01: `actions/checkout` pinned to `11d5960a326750d5838078e36cf38b85af677262` (`v4.4.0`, from `git ls-remote https://github.com/actions/checkout`) in `.github/workflows/check.yml`. Upgrading to a newer major is a separate task.
