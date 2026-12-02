@@ -8,6 +8,7 @@
       "Read(~/.vault_opencode/**)",
       "Read(~/.ssh/**)",
       "Read(~/.git-credentials)",
+      "Read(~/.config/gh/**)",
       "Read(~/.local/share/opencode/**)",
       "Read(~/tools/omniroute/home/**)",
       "Read(//mnt/c/**)",
@@ -33,12 +34,21 @@
     "enabled": true,
     "allowUnsandboxedCommands": false,
     "failIfUnavailable": true,
+    "excludedCommands": [
+      "/home/shuishui/projects/paranoid-audit-infra/infra/install.sh",
+      "/home/shuishui/projects/paranoid-audit-infra/infra/isolation_tests.sh",
+      "/home/shuishui/projects/paranoid-audit-infra/infra/test_zone_a_launcher.sh",
+      "/home/shuishui/projects/paranoid-audit-infra/infra/test_zone_b_launcher.sh",
+      "/home/shuishui/projects/paranoid-audit-infra/infra/test_zone_b_judge_mode.sh",
+      "/home/shuishui/projects/paranoid-audit-infra/infra/test_zone_b_judge_residuals.sh"
+    ],
     "filesystem": {
       "denyRead": [
         "~/vault_private",
         "~/.vault_opencode",
         "~/.ssh",
         "~/.git-credentials",
+        "~/.config/gh",
         "~/.local/share/opencode",
         "~/tools/omniroute/home",
         "/mnt/c"
