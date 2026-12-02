@@ -143,6 +143,7 @@ this file. One step per commit or small group of commits.
    affected.
 
 ## 3b. Open items (kept accurate; none is started)
+- DONE 2026-12-02 (T12, T14): real write faults end to end. `test_audit_crash_kill.py` (SIGKILL, random and mid-record) and `test_risk_cli_real_write_faults.py` (kernel short write via `RLIMIT_FSIZE`; torn tail from a killed writer, through `risk_cli`): nothing served, TRIPPED, nothing written on a torn tail. Power loss and fsync-time EIO not injected.
 - DONE 2026-12-02 (T4): Zone A launcher hides `$HOME` (tmpfs, only the vault, OpenCode dirs and `~/.gitconfig` come back) and clears the environment; `infra/test_zone_a_launcher.sh` (10 checks; A4b needs OpenCode), runbook 05 section 2.4. Owner re-run on WSL pending.
 - DONE 2026-12-02 (task 9, `docs/plans/task9.md`): Stop hook counts an attempt only when the tree changed, hard cap 10 blocks, give-up shown via `systemMessage`, append-only log `~/.claude/stop_check.log`, state dir fixed (not `$TMPDIR`, review finding). Not verified: that `systemMessage` is displayed in a live session.
 - Fixture for an overflowing float literal such as `1e999`: generator DONE 2026-12-01 (`float_overflow_literal`, `float_overflow_negative`; mutation `parse_float=float` goes red on exactly these two in a scratch copy, `docs/plans/task8.md`). Owner step DONE 2026-12-01: the 2 fixtures and the new manifest are in `tests/fixtures/audit_v2/` (13 files; the 11 old ones checked byte-identical with `cmp` before copying), count changed to 13 in both copies of the golden test.
