@@ -162,6 +162,10 @@ this file. One step per commit or small group of commits.
 
 ## 4. Tier 2 (`audit-control-plane`, TypeScript) - starts only after step 5
 
+Status 2026-12-02: built in `quantart61-ux/audit-control-plane`, Phases 1-6 as stacked pull
+requests #1-#15 (CI jobs `verify`, `differential` against this repo's Python, `integration` on
+PostgreSQL 16, `compose`, `e2e` with this repo's real `risk_cli`). The merge state is on GitHub;
+limits are in that repo's README.
 Full spec (owner, 2026-12-02): `docs/tier2/SPEC.md`. Checked against Tier 1 code in
 `docs/tier2/REVIEW.md`: 6 points, decided by the owner on 2026-12-02 (section "Owner decisions",
 which overrides SPEC.md where they differ).
