@@ -68,7 +68,11 @@ A task is done only when ALL of these hold, and you show the output:
 - Zone B is public-grade only: synthetic data, no secrets. Never read or ask for
   `~/vault_private`, `~/.vault_opencode`, `~/.ssh`, `/mnt/c`, or any `auth*`/`.env`/key file.
 - Never run commands that download and execute remote code (`curl | sh`, etc.).
-- Never commit secrets. Never run `git push`; the owner pushes himself.
+- Never commit secrets. Never push to `main` or to tags, and never merge: `main` changes only
+  through a pull request that the owner merges (rulesets `protect-main`, `protect-tags`, no bypass).
+  Claude Code in WSL never pushes (its sandbox makes `.git` read-only); the owner ships its work
+  with `scripts/ship.sh`. The reviewing Claude session may push a feature branch and open a pull
+  request; it never runs `gh pr merge`.
 - Explain every shell command in one line before running it.
 
 ## 7. Git
