@@ -143,6 +143,14 @@ python -m governance.risk_cli run --losses L --alpha 0.95 --log LOG --state S --
 ```
 Tests: `tests/unit/test_risk_cli_anchor_push.py` (33, `docs/plans/task11.md`).
 
+Cost, measured by the owner on WSL against GitHub (2026-12-02, 3 runs of `run` on 100 losses):
+`run --anchor-push` took 3.24 s, 2.96 s, 3.02 s; `verify --anchor` alone 0.04 s. Almost all of it is
+`git pull` + `git push`, done while `STATE.lock` is held (non-blocking lock), so during those ~3 s
+any other `run`/`ack` on the same STATE is refused at once ("state busy", exit 20). Kept on purpose
+while there is a single caller: the ALERT still blocks the result of the same call. Open: if a caller
+needs lower latency or concurrency, either release the lock before the push (no contention, same
+~3 s wait) or push in the background (fast, but an ALERT only takes effect on the next call).
+
 Tests: `tests/unit/test_anchor_push.py` (11, local bare repo with `receive.denyNonFastForwards`):
 first push, growth, no-op when up to date, 4 kinds of tampering, deleted anchor, `--check`, a local
 clone rewound by the attacker (still caught: pull first), remote refusing the push (exit 20).
