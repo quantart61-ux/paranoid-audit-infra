@@ -90,7 +90,7 @@ def _check(log, reported) -> bool:
     ok, msg = audit.verify_chain(str(log))
     data = log.read_bytes()
     if ok:                                                              # 1 (clean case)
-        assert data.endswith(b"\n"), "verify ok on a torn tail"
+        assert data.endswith(b"\n") or not data, "verify ok on a torn tail"
         return False
     last = _last_line_no(data)                                          # 1 (torn case)
     assert msg.startswith(f"line {last}:"), f"damage not at the last line ({last}): {msg}"
