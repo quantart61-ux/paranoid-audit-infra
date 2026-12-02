@@ -132,6 +132,17 @@ pushed copy to be a byte prefix of the local file; otherwise (edited, removed, r
 missing local file) it prints `ALERT` and pushes nothing, so the remote keeps the evidence. `rebaseline`
 only appends lines, so it stays an extension. After `rebind` the new anchor file gets its own copy.
 
+Automatic push from `risk_cli` (task 11): add `--anchor-push ~/paranoid-anchors` to `run`, `ack`,
+`rebaseline` and `rebind` (needs `--anchor`). After each successful anchor write the CLI runs the script
+above; exit 3 (ALERT) trips the breaker (`ANCHOR_PUSH_ALERT` in the log, command exit 20); any other
+failure or a 60 s timeout is only a warning and an `ANCHOR_PUSH_FAILED` record (exit code unchanged).
+STATE then remembers the clone (key `anchor_push`): later calls without the option, or with another
+clone, exit 2 and write nothing. Example:
+```bash
+python -m governance.risk_cli run --losses L --alpha 0.95 --log LOG --state S --anchor A --anchor-push ~/paranoid-anchors
+```
+Tests: `tests/unit/test_risk_cli_anchor_push.py` (33, `docs/plans/task11.md`).
+
 Tests: `tests/unit/test_anchor_push.py` (11, local bare repo with `receive.denyNonFastForwards`):
 first push, growth, no-op when up to date, 4 kinds of tampering, deleted anchor, `--check`, a local
 clone rewound by the attacker (still caught: pull first), remote refusing the push (exit 20).

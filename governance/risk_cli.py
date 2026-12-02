@@ -2,7 +2,7 @@
 processes, every decision in the audit log (v2). Exit codes: 0 ALLOW, 10 DEGRADE, 20 TRIPPED /
 REFUSE / any failure to log or save state, 2 bad invocation. See docs/GOVERNANCE_POLICY.md."""
 from __future__ import annotations
-import argparse, fcntl, hashlib, json, math, os, re, sys
+import argparse, fcntl, hashlib, json, math, os, re, signal, subprocess, sys
 from datetime import datetime, timezone
 from typing import Optional
 from governance import audit
@@ -14,6 +14,10 @@ _NUM = re.compile(rb"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _WF_KEYS = {"failed_at_wall_utc": str, "failed_at_monotonic_ns": int, "reason": str,
             "lost_event_kind": str, "failure_count": int}
 _KEYS = {"v", "state", "recent", "clean_streak", "last_change_ns", "write_failure"}
+# Task 11: the off-machine push script, found from this file (never from PATH).
+_PUSH_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "scripts", "anchor_push.sh")
+_PUSH_TIMEOUT = 60
 
 
 class StateError(Exception):
@@ -39,12 +43,15 @@ def _reject(name):
 
 def _parse_state(raw: bytes):
     d = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dups, parse_constant=_reject)
-    if not isinstance(d, dict) or not (_KEYS <= set(d) <= _KEYS | {"anchor"}) or d["v"] != 1 \
+    if not isinstance(d, dict) or not (_KEYS <= set(d) <= _KEYS | {"anchor", "anchor_push"}) or d["v"] != 1 \
             or type(d["v"]) is not int:
         raise ValueError("wrong shape or version")
     bound = d.get("anchor")
     if "anchor" in d and not (type(bound) is str and os.path.isabs(bound)):
         raise ValueError("anchor must be an absolute path")
+    push = d.get("anchor_push")
+    if "anchor_push" in d and not (type(push) is str and os.path.isabs(push) and "anchor" in d):
+        raise ValueError("anchor_push must be an absolute path and needs anchor")
     if d["state"] not in {s.value for s in State}:
         raise ValueError("unknown state")
     if not isinstance(d["recent"], list) or any(type(x) is not bool for x in d["recent"]):
@@ -57,25 +64,26 @@ def _parse_state(raw: bytes):
                 type(wf[k]) is not t for k, t in _WF_KEYS.items()) or wf["failure_count"] < 1:
             raise ValueError("bad write_failure")
     return BreakerState(State(d["state"]), tuple(d["recent"]), d["clean_streak"],
-                        d["last_change_ns"]), wf, bound
+                        d["last_change_ns"]), wf, bound, push
 
 
 def load_state_bound(path: str):
-    """(BreakerState, pending write failure, error, bound anchor real path or None). Missing file =
+    """(BreakerState, pending write failure, error, bound anchor real path or None, bound push clone
+    real path or None). Missing file =
     fresh NORMAL. Any other problem (unreadable, corrupt, wrong shape) = TRIPPED plus the reason;
     never NORMAL. No `anchor` key = no anchor bound yet."""
     try:
         with open(path, "rb") as f:
             raw = f.read()
     except FileNotFoundError:
-        return BreakerState(), None, None, None
+        return BreakerState(), None, None, None, None
     except OSError as e:
-        return BreakerState(State.TRIPPED), None, f"state unreadable: {e}", None
+        return BreakerState(State.TRIPPED), None, f"state unreadable: {e}", None, None
     try:
-        bs, wf, bound = _parse_state(raw)
+        bs, wf, bound, push = _parse_state(raw)
     except (ValueError, UnicodeDecodeError, RecursionError) as e:
-        return BreakerState(State.TRIPPED), None, f"state corrupt: {e}", None
-    return bs, wf, None, bound
+        return BreakerState(State.TRIPPED), None, f"state corrupt: {e}", None, None
+    return bs, wf, None, bound, push
 
 
 def load_state(path: str):
@@ -83,7 +91,8 @@ def load_state(path: str):
     return load_state_bound(path)[:3]
 
 
-def save_state(path: str, bs: BreakerState, wf: Optional[dict], anchor: Optional[str] = None) -> None:
+def save_state(path: str, bs: BreakerState, wf: Optional[dict], anchor: Optional[str] = None,
+               anchor_push: Optional[str] = None) -> None:
     """Atomic: temp file in the same directory, fsync, rename, fsync directory. `anchor` (a real
     absolute path) is stored in the same write, so binding happens only if the save succeeds."""
     doc = {"v": 1, "state": bs.state.value, "recent": list(bs.recent),
@@ -91,6 +100,8 @@ def save_state(path: str, bs: BreakerState, wf: Optional[dict], anchor: Optional
            "write_failure": wf}
     if anchor is not None:
         doc["anchor"] = anchor
+        if anchor_push is not None:
+            doc["anchor_push"] = anchor_push
     data = json.dumps(doc, sort_keys=True, allow_nan=False).encode() + b"\n"
     tmp = f"{path}.tmp.{os.getpid()}"
     try:
@@ -244,9 +255,67 @@ def _bind_if_anchored(bound: Optional[str], was_bound: bool, anchor: Optional[st
         return None
 
 
-def _save(eng: Engine, state: Optional[str], bound: Optional[str]) -> None:
+def _save(eng: Engine, state: Optional[str], bound: Optional[str], pbound: Optional[str] = None) -> None:
     if state is not None:
-        save_state(state, eng.bs, eng.pending_write_failure, bound)
+        save_state(state, eng.bs, eng.pending_write_failure, bound,
+                   pbound if bound is not None else None)
+
+
+def _push_binding(state: Optional[str], clone: Optional[str]):
+    """(clone real path to store in STATE or None, refusal text or None). Same rule as the anchor
+    binding: a STATE that names a clone needs the same one (real path) on every call."""
+    if state is None:
+        return None, None
+    bound = load_state_bound(state)[4]
+    want = os.path.realpath(clone) if clone is not None else None
+    if bound is not None and want != bound:
+        got = f"got {want}" if want is not None else "got no --anchor-push"
+        return None, f"STATE is bound to anchor clone {bound}; {got}; nothing done"
+    return (bound if bound is not None else want), None
+
+
+def _push_usage(a) -> Optional[str]:
+    if a.anchor_push is not None and a.anchor is None:
+        return "--anchor-push needs --anchor"
+    return None
+
+
+def _push_anchor(anchor: str, clone: str):
+    """Run scripts/anchor_push.sh. ("ok"|"alert"|"failed", {exit, detail}). No shell, own process
+    group so a timeout also stops git."""
+    try:
+        p = subprocess.Popen([_PUSH_SCRIPT, anchor, "--clone", clone], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             errors="replace", start_new_session=True)
+    except OSError as e:
+        return "failed", {"exit": None, "detail": f"cannot run {_PUSH_SCRIPT}: {e}"}
+    try:
+        out, err = p.communicate(timeout=_PUSH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        return "failed", {"exit": None, "detail": f"timeout after {_PUSH_TIMEOUT}s"}
+    detail = (err.strip() or out.strip())[-500:]
+    if p.returncode == 0:
+        return "ok", {"exit": 0, "detail": detail}
+    return ("alert" if p.returncode == 3 else "failed"), {"exit": p.returncode, "detail": detail}
+
+
+def _push(eng: Engine, a) -> bool:
+    """After a successful anchor write: push it off the machine. True = ALERT (breaker forced
+    TRIPPED, caller exits 20). Any other failure is logged and warned about, nothing else changes."""
+    if a.anchor_push is None:
+        return False
+    verdict, info = _push_anchor(a.anchor, a.anchor_push)
+    if verdict == "alert":
+        eng.restore(BreakerState(State.TRIPPED), eng.pending_write_failure)
+        eng.record({"kind": "ANCHOR_PUSH_ALERT", "detail": info["detail"]})
+        print(f"error: ANCHOR_PUSH_ALERT: {info['detail']}; refusing", file=sys.stderr)
+        return True
+    if verdict == "failed":
+        eng.record({"kind": "ANCHOR_PUSH_FAILED", "exit": info["exit"], "detail": info["detail"]})
+        print(f"warning: anchor push failed (exit {info['exit']}): {info['detail']}", file=sys.stderr)
+    return False
 
 
 def _binding(state: Optional[str], anchor: Optional[str]):
@@ -268,6 +337,9 @@ def cmd_run(a) -> int:
     if not (math.isfinite(a.alpha) and 0.0 < a.alpha < 1.0):
         print("error: --alpha must be a finite number with 0 < alpha < 1", file=sys.stderr)
         return EXIT_USAGE
+    if _push_usage(a):
+        print(f"error: {_push_usage(a)}", file=sys.stderr)
+        return EXIT_USAGE
     try:
         raw = sys.stdin.buffer.read() if a.losses == "-" else open(a.losses, "rb").read()
     except OSError as e:
@@ -277,8 +349,9 @@ def cmd_run(a) -> int:
     try:
         with _Locked(a.state):
             bound, refusal, was_bound = _binding(a.state, a.anchor)
-            if refusal:
-                print(f"error: {refusal}", file=sys.stderr)
+            pb, prefusal = _push_binding(a.state, a.anchor_push)
+            if refusal or prefusal:
+                print(f"error: {refusal or prefusal}", file=sys.stderr)
                 return EXIT_USAGE
             try:
                 eng, err, kind = _engine(a.log, a.state)
@@ -304,8 +377,10 @@ def cmd_run(a) -> int:
             elif not failed:
                 head = _head_line(eng, a.log, a.anchor)
                 failed = head is None
+                if not failed and _push(eng, a):
+                    action = Action.NO_NEW_EXPOSURE
             try:
-                _save(eng, a.state, _bind_if_anchored(bound, was_bound, a.anchor, a.log))
+                _save(eng, a.state, _bind_if_anchored(bound, was_bound, a.anchor, a.log), pb)
             except StateError as e:
                 return _fail(str(e))
             if failed:
@@ -329,11 +404,16 @@ def cmd_ack(a) -> int:
     if not who:
         print("error: --by must not be empty", file=sys.stderr)
         return EXIT_USAGE
+    if _push_usage(a):
+        print(f"error: {_push_usage(a)}", file=sys.stderr)
+        return EXIT_USAGE
+    alert = False
     try:
         with _Locked(a.state):
             bound, refusal, was_bound = _binding(a.state, a.anchor)
-            if refusal:
-                print(f"error: {refusal}", file=sys.stderr)
+            pb, prefusal = _push_binding(a.state, a.anchor_push)
+            if refusal or prefusal:
+                print(f"error: {refusal or prefusal}", file=sys.stderr)
                 return EXIT_USAGE
             try:
                 eng, err, kind = _engine(a.log, a.state)
@@ -342,7 +422,7 @@ def cmd_ack(a) -> int:
             failed = bool(err and eng.record({"kind": kind, "reason": err}))
             aerr, afail = _guard_anchor(eng, a.anchor, a.log, was_bound)
             if aerr:                               # never acknowledge on top of a log we do not trust
-                _save(eng, a.state, bound)
+                _save(eng, a.state, bound, pb)
                 print(f"state {eng.bs.state.value}")
                 print(f"error: {aerr}; refusing", file=sys.stderr)
                 return EXIT_REFUSE
@@ -355,7 +435,8 @@ def cmd_ack(a) -> int:
             if not failed:
                 head = _head_line(eng, a.log, a.anchor)
                 failed = head is None
-            _save(eng, a.state, _bind_if_anchored(bound, was_bound, a.anchor, a.log))
+                alert = not failed and _push(eng, a)
+            _save(eng, a.state, _bind_if_anchored(bound, was_bound, a.anchor, a.log), pb)
     except StateError as e:
         return _fail(str(e))
     print(f"state {eng.bs.state.value}")
@@ -363,7 +444,7 @@ def cmd_ack(a) -> int:
         print(f"error: audit or anchor write failed; state is {eng.bs.state.value}", file=sys.stderr)
         return EXIT_REFUSE
     print(head)
-    return EXIT_ALLOW
+    return EXIT_REFUSE if alert else EXIT_ALLOW
 
 
 def _refuse(msg: str) -> int:
@@ -401,7 +482,7 @@ def _usable_state(state: str):
     """(BreakerState, write failure, bound anchor, refusal text or None)."""
     if not os.path.exists(state):
         return None, None, None, "STATE does not exist"
-    bs, wf, err, bound = load_state_bound(state)
+    bs, wf, err, bound, _ = load_state_bound(state)
     if err:
         return None, None, None, f"STATE unusable: {err}"
     return bs, wf, bound, None
@@ -413,11 +494,15 @@ def cmd_rebaseline(a) -> int:
         return _refuse("--confirm-history-lost is required: the old log leaves the anchored chain")
     if not who or not why:
         return _refuse("--by and --reason must not be empty")
+    if _push_usage(a):
+        return _refuse(_push_usage(a))
+    alert = False
     try:
         with _Locked(a.state):
             bound, refusal, was_bound = _binding(a.state, a.anchor)
-            if refusal:
-                return _refuse(refusal)
+            pb, prefusal = _push_binding(a.state, a.anchor_push)
+            if refusal or prefusal:
+                return _refuse(refusal or prefusal)
             bs, wf, _, refusal = _usable_state(a.state)
             if refusal:
                 return _refuse(refusal)
@@ -442,24 +527,31 @@ def cmd_rebaseline(a) -> int:
                                            "old_log": moved, "old_log_sha256": sha})
                 audit.anchor_append(a.anchor, rec["seq_id"], rec["entry_hash"], a.log, prev=(seq, h))
                 head = f"head {rec['seq_id']} {rec['entry_hash']}"
+                alert = _push(eng, a)
             except (OSError, audit.AuditWriteError) as e:
                 eng.note_write_failure(str(e), "REBASELINE")
                 print(f"error: rebaseline write failed: {e}", file=sys.stderr)
-            _save(eng, a.state, bound)
+            _save(eng, a.state, bound, pb)
     except StateError as e:
         return _fail(str(e))
     if head is None:
         return EXIT_REFUSE
     print(head)
-    return EXIT_ALLOW
+    return EXIT_REFUSE if alert else EXIT_ALLOW
 
 
 def cmd_rebind(a) -> int:
     who, why = a.by.strip(), a.reason.strip()
     if not who or not why:
         return _refuse("--by and --reason must not be empty")
+    if _push_usage(a):
+        return _refuse(_push_usage(a))
+    alert = False
     try:
         with _Locked(a.state):
+            pb, prefusal = _push_binding(a.state, a.anchor_push)
+            if prefusal:
+                return _refuse(prefusal)
             bs, wf, bound, refusal = _usable_state(a.state)
             if refusal:
                 return _refuse(refusal)
@@ -492,7 +584,8 @@ def cmd_rebind(a) -> int:
                                       "old": bound, "new": new}))
             head = None if failed else _head_line(eng, a.log, a.anchor)
             failed = head is None
-            _save(eng, a.state, bound if failed else new)
+            alert = not failed and _push(eng, a)
+            _save(eng, a.state, bound if failed else new, pb)
     except StateError as e:
         return _fail(str(e))
     print(f"state {eng.bs.state.value}")
@@ -500,7 +593,7 @@ def cmd_rebind(a) -> int:
         print(f"error: audit or anchor write failed; still bound to {bound}", file=sys.stderr)
         return EXIT_REFUSE
     print(head)
-    return EXIT_ALLOW
+    return EXIT_REFUSE if alert else EXIT_ALLOW
 
 
 def cmd_verify(a) -> int:
@@ -525,11 +618,13 @@ def main(argv=None) -> int:
     r.add_argument("--log", required=True)
     r.add_argument("--state")
     r.add_argument("--anchor")
+    r.add_argument("--anchor-push")
     k = sub.add_parser("ack")
     k.add_argument("--log", required=True)
     k.add_argument("--state", required=True)
     k.add_argument("--by", required=True)
     k.add_argument("--anchor")
+    k.add_argument("--anchor-push")
     v = sub.add_parser("verify")
     v.add_argument("--log", required=True)
     v.add_argument("--expect-head")
@@ -541,12 +636,14 @@ def main(argv=None) -> int:
     b.add_argument("--by", required=True)
     b.add_argument("--reason", required=True)
     b.add_argument("--confirm-history-lost", action="store_true")
+    b.add_argument("--anchor-push")
     d = sub.add_parser("rebind")
     d.add_argument("--log", required=True)
     d.add_argument("--state", required=True)
     d.add_argument("--anchor", required=True)
     d.add_argument("--by", required=True)
     d.add_argument("--reason", required=True)
+    d.add_argument("--anchor-push")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
