@@ -45,3 +45,23 @@ owner decides; no Tier 2 code is written before that.
 6. **Order of checks.** Tier 1 checks, per line: 0x0A at end, 0x0D, extra 0x0A, suffix, hash,
    then parse. SPEC lists 0x0D before the final 0x0A. A line with both reports a different reason;
    the line number is the same. Proposal: follow Tier 1's order.
+
+## Owner decisions (2026-12-02)
+1. monotonic_ns: never reject when it goes down (reboot); report a warning `MONOTONIC_RESET`.
+   Type is still enforced: an integer in the signed 64-bit range, kept exact (BigInt).
+2. `entry_hash` inside the body: rejected at the TOP level only, as in Tier 1.
+3. REBASELINE: the new Tier 1 log is a NEW `stream_id`, with a nullable `parent_stream_id`
+   pointing at the old stream. Primary key stays `(stream_id, seq_id)`.
+4. Breaker state: read from the `from` / `to` / `state` fields Tier 1 already logs; Tier 2 only
+   audits each transition (e.g. TRIPPED -> NORMAL forbidden, TRIPPED -> RECOVERY_PENDING only on
+   HUMAN_ACK) and reports `INVALID_BREAKER_TRANSITION`. `HashChainVerifier` is independent of
+   `BreakerStateMachine`: fixtures that test only the log v2 format never go through breaker logic.
+5. 13/13 fixture test asserts THREE things per fixture: ACCEPT/REJECT, the failing line number,
+   and the exact typed `DomainError` code expected for that fixture's reason. No comparison of
+   message text with Tier 1. Note: Tier 2's copy of the fixtures and `manifest.json` must stay
+   byte-identical to Tier 1 (sha256-checked), so the expected codes live in a separate Tier 2 file
+   (e.g. `fixtures/audit_v2.expected_codes.json`, one code per fixture file), and a test fails
+   if a fixture has no expected code.
+6. Order of checks per line: as in Tier 1 (final 0x0A, 0x0D, extra 0x0A, suffix, hash, parse).
+
+These decisions override SPEC.md where they differ.
