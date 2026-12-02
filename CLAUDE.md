@@ -68,11 +68,12 @@ A task is done only when ALL of these hold, and you show the output:
 - Zone B is public-grade only: synthetic data, no secrets. Never read or ask for
   `~/vault_private`, `~/.vault_opencode`, `~/.ssh`, `/mnt/c`, or any `auth*`/`.env`/key file.
 - Never run commands that download and execute remote code (`curl | sh`, etc.).
-- Never commit secrets. Never push to `main` or to tags, and never merge: `main` changes only
-  through a pull request that the owner merges (rulesets `protect-main`, `protect-tags`, no bypass).
-  Claude Code in WSL never pushes (its sandbox makes `.git` read-only); the owner ships its work
-  with `scripts/ship.sh`. The reviewing Claude session may push a feature branch and open a pull
-  request; it never runs `gh pr merge`.
+- Never commit secrets. Never push to `main` or to tags: `main` changes only through a pull request
+  (rulesets `protect-main`, `protect-tags`, no bypass). Claude Code in WSL never pushes (its sandbox
+  makes `.git` read-only); the owner ships its work with `scripts/ship.sh`. The reviewing Claude
+  session may push a feature branch, open a pull request, and merge it (`gh pr merge --squash` or
+  `--merge`) only when every required check is green. Never `--admin`. The owner merges, himself,
+  any pull request that changes `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.github/` or a ruleset.
 - Explain every shell command in one line before running it.
 - Owner scripts outside the sandbox: the six scripts in `.claude/settings.json`
   `sandbox.excludedCommands` run outside the sandbox only when the Bash command is EXACTLY their
