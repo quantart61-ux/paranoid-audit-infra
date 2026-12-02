@@ -116,12 +116,13 @@ refuses protected paths unless told otherwise and never runs agent-written code 
 - `audit-gate` is a lint (regex plus Python `ast`), not a proof; its known false positives and
   misses are listed in `tests/fixtures/edge`.
 - ABI fuzzing uses hypothesis, not coverage-guided fuzzing; no other compiler or platform tested;
-  no power-loss test (the fsync calls are tested, a crash was not simulated).
+  no power-loss test (process crashes and a real short write are tested, see T12/T14; a power
+  loss is not simulated).
 - Breaker thresholds are defaults, not calibrated.
 - The Zone B experiment is one run of one model on one task: not a success rate
   (case study 8, `infra/results.md`).
-- Status of each threat: [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) (17 threats: 11 mitigated,
-  3 partial, 3 accepted). Current state and open items: [`docs/STATUS_AND_PLAN.md`](docs/STATUS_AND_PLAN.md).
+- Status of each threat: [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) (17 threats: 13 mitigated,
+  T8 and T14 with stated limits; 1 partial, T9; 3 accepted). Current state and open items: [`docs/STATUS_AND_PLAN.md`](docs/STATUS_AND_PLAN.md).
 
 ## Records
 

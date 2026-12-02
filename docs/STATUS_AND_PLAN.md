@@ -4,28 +4,30 @@ Source of truth for what exists, what is broken, and the agreed order of work.
 Rule: every "done" line below is backed by a command in this repo. Anything not
 verified is marked so. Update this file in the same commit that changes the status.
 
-## 1. Verified state (as of commit b863177, branch `docs/g2-t7-runbook05`)
+## 1. Verified state (as of `main` at commit `7b29673`, 2026-12-02)
 
 | Area | State | Evidence |
 |---|---|---|
-| C++ kernels (`welford`, `neumaier`, `var_es`) | Done; flat `extern "C"`, `noexcept`, status codes 0/1/2/4/5 | `./check.sh` |
-| Tests | 536 passing in release and ASan+UBSan (after task 10, run here; the tree had 456 before it; see `docs/plans/task10.md`) | `./check.sh` |
-| Zero-allocation check | Done | `alloc.sh` (run by `check.sh`) |
+| C++ kernels (`welford`, `neumaier`, `var_es`) | Done; flat `extern "C"`, `noexcept`, status codes 0/1/2/4/5; D1 tolerance fixed (`ac860e5`) | `./check.sh`; runbook 00 |
+| Tests | 591 passing in release and ASan+UBSan (run by Claude on `7b29673`'s tree; CI runs the same `check.sh`) | `./check.sh` |
+| Zero-allocation check | Done (`allocations_in_hot_loop=0`) | `alloc.sh` (run by `check.sh`) |
 | ABI fuzzing | 14 tests; found and fixed 2 real bugs | `tests/unit/test_fuzz_abi.py`, case study 2 |
-| Breaker (4 states, injected clock) | Done as a library | `tests/unit/test_breaker.py` |
-| Audit log (JSONL, SHA-256 chain, flock, O_APPEND, fsync) | Done as a library; 3 known defects (section 2) | `tests/unit/test_audit*.py` |
-| Head anchoring + CLI | `python -m governance.audit head FILE`, `... verify FILE --expect-head HASH`; since commit `046457f` (task 6, 2026-12-01) automatic: `risk_cli run/ack/verify --anchor FILE` (T11; local anchor, same-user deletion of log+anchor is not stopped, see `docs/GOVERNANCE_POLICY.md`) | `tests/unit/test_audit_anchor.py`, `tests/unit/test_audit_has_record.py`, `tests/unit/test_risk_cli_anchor.py` |
-| `engine.py` (var_es + breaker + audit, fail-closed) | Done; called by `governance/risk_cli.py` since task 5 (G1). Task 4 (2026-12-01): after an audit write failure, `acknowledge()` first writes a back-filled `AUDIT_WRITE_FAILED` record (time, reason, lost event kind) and only then `HUMAN_ACK`; if the back-fill fails it stays TRIPPED and writes no `HUMAN_ACK`. The "already TRIPPED -> refuse" branch of `evaluate` is now covered | `tests/unit/test_engine.py`, `tests/unit/test_engine_ack_backfill.py` (7 tests; 4 red before; 7 mutations red, see `docs/plans/task4.md`) |
-| `audit-gate` | 6 rules AG001-AG006; regex + Python `ast` | `tests/unit/test_audit_gate*.py` |
+| Breaker (4 states, injected clock) | Done | `tests/unit/test_breaker.py` |
+| Audit log v2 (`da080c9`) | Hash over raw bytes, strict parser, `{"$nf":...}`, directory fsync; D2-D4, H1, H2 fixed (section 2); 13 golden fixtures incl. overflowing floats | `tests/unit/test_audit*.py`, `tests/fixtures/audit_v2/` |
+| Crashes and write faults (T12, T14) | SIGKILL of a writer (random and mid-record) and a real kernel short write through `risk_cli`: nothing served, TRIPPED, nothing written on a torn tail. Power loss not simulated | `test_audit_crash_kill.py`, `test_risk_cli_real_write_faults.py` (#19, #21) |
+| `engine.py` + `risk_cli` (G1) | `run/ack/verify/rebaseline/rebind`, exit codes 0/10/20/2; back-fill of write failures before `HUMAN_ACK` | `tests/unit/test_risk_cli*.py`, `test_engine*.py`; runbook 04 |
+| Anchoring (T11) | Local anchor bound to STATE (task 7: no bypass by omitting `--anchor`); `rebaseline` / `rebind` (task 10, two bypasses found in review and fixed); off-machine copy `scripts/anchor_push.sh` to `quantart61-ux/paranoid-anchors` (public, no deletion, no force push), and `risk_cli --anchor-push` (task 11). Cost about 3 s per call (owner-measured) | runbook 05 section 1; `docs/plans/task7.md`, `task10.md`, `task11.md` |
+| `audit-gate` | 6 rules AG001-AG006; regex + Python `ast` (a lint, T9) | `tests/unit/test_audit_gate*.py` |
 | Benchmarks | 4 Fail->Pass scenarios | `benchmarks/run_benchmarks.sh` |
-| Isolation (Zone A/B, bwrap) | 5 tests pass: T1, T3, T3b, T4, T5; rerun 2026-11-30 by the owner with the new `zone-b` launcher: passed=5 failed=0 | `infra/isolation_tests.sh` |
-| Zone B judge (T6-safe, installed 2026-11-30) | `judge.sh COPY BASE_REF`: never runs git, scripts, tests or `.venv` from the copy; diff = `git archive BASE_REF` of the real repo vs the copy; rejects (exit 3) symlinks, non-regular files, hard links, control characters in names, a symlinked/non-directory or nested `.git`, any `.gitattributes` change, changes outside `runtime_shield/` and new `tests/unit/test_*.py` (more only with `--allow PATH`); runs the pristine `check.sh` in bwrap (`--unshare-all`, `$HOME` and `/mnt/c` masked, `.venv` read-only). `zone_b_run.sh` uses it for the pre-check and the verdict and makes the patch with `diff -ruN`; launcher mounts `.venv` read-only | `infra/test_judge_t6.sh` (owner, outside the sandbox: PASS; mutation running git on the copy: FAIL, both payloads ran) |
-| Zone B judge mode (G2, commit `0204069`, 2026-12-01) | With `ZONE_B_PROJ` set, `zone-b` mounts read-only in the copy: `check.sh build.sh san.sh alloc.sh tests harness benchmarks infra governance requirements.txt AGENTS.md opencode.json CLAUDE.md .claude` (and `.git`, `.venv` as before). `ZONE_B_ALLOW` (space-separated top-level names from that list) opens only the named ones. Normal sessions (no `ZONE_B_PROJ`) are unchanged. Details and residuals: `docs/THREAT_MODEL.md` T7, runbook 05 | `infra/test_zone_b_judge_mode.sh`: new launcher 20/20 PASS, old launcher 15 FAIL (both owner-reported, outside the sandbox; not re-run by Claude) |
-| CI (PR #1, merge `b024b59`, commit `a9016e7`, 2026-12-01) | `.github/workflows/check.yml`: job `check` runs `./check.sh` on every pull request and on pushes to `main`; `permissions: contents: read`. Not run in CI: the bwrap/Ollama tests under `infra/` (they need the owner's WSL) | the workflow file; the result of the GitHub run was not seen by Claude |
-| Branch protection (ruleset `protect-main`) | Active, bypass list empty, default branch: restrict deletions, block force pushes, require a pull request (0 approvals), require status check `check`. "Restrict updates" is deliberately NOT enabled (with an empty bypass list it blocks merges too). Owner-configured 2026-12-01. Commit `b863177` was pushed by a test run BEFORE the ruleset existed (left in place, no force push) | runbook 05 section 4: rules API shows `deletion non_fast_forward pull_request required_status_checks ['check']`; a direct push to `main` is rejected with GH013, exit 1 (both owner-reported) |
-| Zone B runs | Run A (AG006) PASS; run B2 (history-free copy) PASS, 1 run each, both with the OLD judge | `infra/results.md` |
-| Case studies | 8 | `docs/case-studies/` |
-| Docs | `MASTER_ARCHITECTURE_SPEC.md`, `ABI_CONTRACT.md`, `NUMERICAL_POLICY.md`, `GOVERNANCE_POLICY.md` | `docs/` |
+| Isolation | Zone A: empty `$HOME`, cleared env (T4, #20); Zone B: empty `$HOME`, cleared env, read-only `.git`/`.venv`/binaries; filtering Ollama bridge (T3). `isolation_tests.sh` 5/5 (owner, 2026-12-02, before #20) | `infra/test_zone_a_launcher.sh` (Claude, container: 9/10, A4b needs OpenCode; owner WSL run after #20 not seen), `infra/test_zone_b_launcher.sh` 12/12, `infra/test_ollama_bridge.sh` 12/12 (owner) |
+| Judge (T6, G2) | T6-safe `judge.sh` (`git archive`, pristine gate in bwrap); judge mode is an allow-list (#12): only `runtime_shield/`, `build/`, `.pytest_cache/`, `.hypothesis/` and `ZONE_B_ALLOW` names are writable; `check.sh` runs green inside | `infra/test_judge_t6.sh`; `test_zone_b_judge_mode.sh` 20/20; `test_zone_b_judge_residuals.sh` 32/32 (Claude and owner) |
+| Claude Code controls | Permission rules, `guard_paths`, sandbox (section 1b); Stop hook counts only changed trees, cap 6 (below Claude Code's 9), give-up via `systemMessage`, log `~/.claude/stop_check.log`, state not under `$TMPDIR` (task 9) | `docs/plans/test_stop_check.sh` 13/13; runbook 01, 03 |
+| Workflow | Agent work shipped by the owner with `scripts/ship.sh`; the reviewing Claude session may push a branch and open a PR (CLAUDE.md section 6, #18); the owner merges | `scripts/ship.sh`; PRs #7-#21 |
+| CI | `.github/workflows/check.yml` runs `./check.sh` on every PR and push to `main`; `actions/checkout` pinned to the v4.4.0 SHA. Seen by Claude via the API on 2026-12-02: 25 of 25 PR runs and 20 of 21 push runs `success` (the other one still running). The bwrap/Ollama tests under `infra/` are not in CI | Actions API |
+| Rulesets | `protect-main` (PR required, status check `check`, no deletion, no force push, bypass list empty) and `protect-tags` (no deletion, no move), both `active` (API, 2026-12-02). Commit `b863177` predates `protect-main` | runbook 05 section 4, runbook 00 section 10 |
+| Zone B runs | Run A (AG006) PASS; run B2 (history-free copy) PASS; 1 run each, OLD judge. Tags `zone-b-*` pushed and protected | `infra/results.md`, case study 8 |
+| Rebuild | `scripts/bootstrap.sh` B1-B5 run end to end by Claude as a new user (container); fresh-WSL run owner-reported | `docs/REBUILD.md` |
+| Docs | Runbooks 00-05, 8 case studies, `THREAT_MODEL.md` (17 threats: 13 mitigated, T8 and T14 with stated limits; 1 partial, T9; 3 accepted), README | `docs/` |
 
 Not true, despite earlier planning notes: there are not 6 isolation tests; `.venv` has no
 cython/pyyaml; Zone A is not usable as an agent. `docs/THREAT_MODEL.md` exists (commit 522dd7e).
