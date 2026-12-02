@@ -1,5 +1,13 @@
 {
   "permissions": {
+    "ask": [
+      "Bash(/home/shuishui/projects/paranoid-audit-infra/infra/install.sh)",
+      "Bash(/home/shuishui/projects/paranoid-audit-infra/infra/isolation_tests.sh)",
+      "Bash(/home/shuishui/projects/paranoid-audit-infra/infra/test_zone_a_launcher.sh)",
+      "Bash(/home/shuishui/projects/paranoid-audit-infra/infra/test_zone_b_launcher.sh)",
+      "Bash(/home/shuishui/projects/paranoid-audit-infra/infra/test_zone_b_judge_mode.sh)",
+      "Bash(/home/shuishui/projects/paranoid-audit-infra/infra/test_zone_b_judge_residuals.sh)"
+    ],
     "deny": [
       "Bash(git push *)",
       "Bash(curl *)",
