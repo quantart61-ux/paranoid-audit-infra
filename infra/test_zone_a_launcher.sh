@@ -11,6 +11,14 @@ bad() { echo "FAIL $1"; fail=$((fail + 1)); }
 z()   { "$L" "$@" < /dev/null 2>/dev/null; }
 VAULT="$HOME/vault_private"
 
+# A0 precondition: the launcher must start and run a command. Without this, every "must fail" probe
+# below (A4, A5, A5b, A8) would PASS when zone-a cannot start at all (e.g. Ollama down).
+if [ "$(z sh -c 'echo za-alive')" != "za-alive" ]; then
+  echo "FAIL A0 zone-a does not start (is Ollama running? see ~/.local/state/ollama-bridge.log)"
+  echo "passed=0 failed=1"; exit 2
+fi
+ok "A0 zone-a starts"
+
 # A1 (T4) secrets in the caller's environment do not reach the agent
 out=$(GITHUB_TOKEN=za-fake-1 GH_TOKEN=za-fake-2 OPENROUTER_API_KEY=za-fake-3 z env)
 if printf '%s' "$out" | grep -q 'za-fake'; then bad "A1 caller secrets leak into zone-a env"
@@ -23,7 +31,7 @@ seen=$(z sh -c "$probe" | grep VISIBLE | sed 's/VISIBLE //' | tr '\n' ' ')
 if [ -n "$seen" ]; then bad "A2 private home paths visible: $seen"; else ok "A2 private home paths hidden"; fi
 
 # A3 the vault is readable and writable (the agent must be able to work)
-if z sh -c 'printf x > .za_probe && cat .za_probe >/dev/null && rm .za_probe'; then ok "A3 vault read/write"
+if z sh -c "printf x > '$VAULT/.za_probe' && cat '$VAULT/.za_probe' >/dev/null && rm '$VAULT/.za_probe'"; then ok "A3 vault read/write"
 else bad "A3 vault not usable"; rm -f "$VAULT/.za_probe"; fi
 
 # A4 OpenCode binaries read-only; OpenCode still starts

@@ -261,6 +261,11 @@ private `/dev/shm`), so it was dropped and A8 kept as a regression check.
 Owner step after merge: `infra/install.sh`, then `infra/test_zone_a_launcher.sh` and
 `infra/isolation_tests.sh` on WSL (not run by Claude).
 
+Fix found by Claude Code reviewing the test (2026-12-02): with Ollama down, zone-a does not start and
+the "must fail" probes A2, A4, A5, A5b and A8 all printed PASS (reproduced: 5 false PASS). The test
+now starts with A0 (`zone-a` must run `echo`), else it stops with exit 2; A3 uses the absolute vault
+path. With Ollama down: exit 2, `passed=0 failed=1`; with it up: 11 checks.
+
 ## 3. CI: `.github/workflows/check.yml`
 Added in `a9016e7`, merged by PR #1 (`b024b59`).
 - Triggers: `pull_request`, and `push` to `main`.

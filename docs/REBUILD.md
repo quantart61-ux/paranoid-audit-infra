@@ -128,7 +128,7 @@ cd ~/projects/paranoid-audit-infra
 ./check.sh 2>&1 | tail -2                 # === ALL_CHECKS_PASSED ===
 infra/isolation_tests.sh                  # passed=5 failed=0 (needs Ollama running)
 infra/test_judge_t6.sh; echo EXIT=$?      # T6_TEST: PASS, EXIT=0
-infra/test_zone_a_launcher.sh            # passed=10 failed=0 (needs Ollama running; A4b needs OpenCode)
+infra/test_zone_a_launcher.sh            # passed=11 failed=0 (exit 2 if zone-a cannot start; A4b needs OpenCode)
 infra/test_zone_b_launcher.sh            # passed=12 failed=0 (L7b needs OpenCode installed)
 infra/test_zone_b_judge_mode.sh          # passed=20 failed=0
 infra/test_zone_b_judge_residuals.sh     # passed=32 failed=0
