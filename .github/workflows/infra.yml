@@ -32,8 +32,11 @@ jobs:
         run: |
           git config --global user.name ci
           git config --global user.email ci@localhost
+          # a real copy at the owner's path, not a symlink: zone-b hides $HOME, so a venv created
+          # under the workspace path would lose its interpreter inside the sandbox
           mkdir -p ~/projects
-          ln -s "$GITHUB_WORKSPACE" ~/projects/paranoid-audit-infra
+          cp -a "$GITHUB_WORKSPACE" ~/projects/paranoid-audit-infra
+          cd ~/projects/paranoid-audit-infra
           mkdir -p ~/vault_private ~/.vault_opencode/{cache,config,data,dotopencode,run,state}
           mkdir -p ~/.config/opencode ~/.local/share/opencode ~/.local/state/opencode ~/.cache/opencode ~/.opencode/bin
           printf '#!/bin/sh\necho "0.0.0-fake-opencode"\n' > ~/.opencode/bin/opencode
@@ -66,14 +69,14 @@ jobs:
           ~/bin/zone-a sh -c 'echo ZONE_A_ALIVE' </dev/null || { echo "--- bridge log"; cat ~/.local/state/ollama-bridge.log || true; exit 1; }
           ~/bin/zone-b sh -c 'echo ZONE_B_ALIVE' </dev/null
       - name: test_zone_a_launcher.sh
-        run: infra/test_zone_a_launcher.sh
+        run: cd ~/projects/paranoid-audit-infra && infra/test_zone_a_launcher.sh
       - name: test_zone_b_launcher.sh
-        run: infra/test_zone_b_launcher.sh
+        run: cd ~/projects/paranoid-audit-infra && infra/test_zone_b_launcher.sh
       - name: test_zone_b_judge_mode.sh
-        run: infra/test_zone_b_judge_mode.sh
+        run: cd ~/projects/paranoid-audit-infra && infra/test_zone_b_judge_mode.sh
       - name: test_zone_b_judge_residuals.sh
-        run: infra/test_zone_b_judge_residuals.sh
+        run: cd ~/projects/paranoid-audit-infra && infra/test_zone_b_judge_residuals.sh
       - name: test_judge_t6.sh
-        run: infra/test_judge_t6.sh
+        run: cd ~/projects/paranoid-audit-infra && infra/test_judge_t6.sh
       - name: isolation_tests.sh
-        run: infra/isolation_tests.sh
+        run: cd ~/projects/paranoid-audit-infra && infra/isolation_tests.sh
