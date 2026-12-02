@@ -101,7 +101,8 @@ class Engine:
 
     def acknowledge(self, who: str = "operator") -> str:
         if self._write_failure is not None:
-            # The log has no record of the failed write: write it (marked back-filled) BEFORE
+            # The log has no record of the failed write (or, after an fsync error, has the line but
+            # not its failure; the reason names its seq_id/entry_hash): write it (marked back-filled) BEFORE
             # HUMAN_ACK. If that fails too, stay TRIPPED and write no HUMAN_ACK.
             event = {"kind": Kind.AUDIT_WRITE_FAILED.value, "backfill": True}
             event.update(self._write_failure)
