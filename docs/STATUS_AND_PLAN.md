@@ -162,6 +162,10 @@ this file. One step per commit or small group of commits.
 
 ## 4. Tier 2 (`audit-control-plane`, TypeScript) - starts only after step 5
 
+Full spec (owner, 2026-12-02): `docs/tier2/SPEC.md`. Checked against Tier 1 code in
+`docs/tier2/REVIEW.md`: 6 points, decided by the owner on 2026-12-02 (section "Owner decisions",
+which overrides SPEC.md where they differ).
+
 Order: `packages/domain` (HashChainVerifier, BreakerStateMachine, NonFinite value object),
 tested with Vitest directly on the step 5 golden fixtures -> `packages/application`
 -> `apps/api` -> `apps/worker`, `apps/web`, Docker.
