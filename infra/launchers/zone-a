@@ -37,6 +37,6 @@ bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
   --bind "$V/cache"  "$HOME/.cache/opencode" \
   --bind "$V/dotopencode" "$HOME/.opencode" \
   --ro-bind "$HOME/.opencode/bin" "$HOME/.opencode/bin" \
-  --clearenv "${ENVS[@]}" \
+  \
   --chdir "$VAULT" \
   bash -c 'socat TCP-LISTEN:11434,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:"$1" & sleep 0.3; shift; exec "$@"' _ "$SOCK" "$@"
