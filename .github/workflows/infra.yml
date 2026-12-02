@@ -81,3 +81,10 @@ jobs:
         run: cd ~/projects/paranoid-audit-infra && infra/test_judge_t6.sh
       - name: isolation_tests.sh
         run: cd ~/projects/paranoid-audit-infra && infra/isolation_tests.sh
+      - name: test_ollama_bridge.sh (against the fake Ollama)
+        run: cd ~/projects/paranoid-audit-infra && infra/test_ollama_bridge.sh
+      - name: Mutation, plain socat instead of the bridge must FAIL
+        run: |
+          cd ~/projects/paranoid-audit-infra
+          if infra/test_ollama_bridge.sh --socat; then echo "socat passed: the bridge test cannot fail"; exit 1; fi
+          echo SOCAT_REJECTED
