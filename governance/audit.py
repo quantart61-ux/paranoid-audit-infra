@@ -195,7 +195,11 @@ def append(path: str, event: dict) -> dict:
         n = os.write(fd, line)
         if n != len(line):      # short write leaves a torn tail; never report success
             raise AuditWriteError(f"short write: {n} of {len(line)} bytes")
-        os.fsync(fd)
+        try:
+            os.fsync(fd)
+        except OSError as e:    # the whole line is in the log, but its durability is unknown
+            raise AuditWriteError(f"fsync failed after the whole record was written: seq_id {seq + 1} "
+                                  f"entry_hash {h} is in the log but NOT confirmed ({e})") from e
         return rec
     except OSError as e:
         raise AuditWriteError(str(e)) from e
