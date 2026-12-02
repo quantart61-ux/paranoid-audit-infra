@@ -282,6 +282,22 @@ Added in `a9016e7`, merged by PR #1 (`b024b59`).
   (no network lookup was made).
 - The result of the GitHub run for PR #1 was not seen by Claude.
 
+### 3.1 The bubblewrap tests in CI (`infra.yml`, 2026-12-02)
+They need what the owner's WSL has, so the runner is set up the same way, step by step, with each
+problem found by a failing run:
+| Run | Failure | Fix |
+|---|---|---|
+| 1 | `FAIL A0 zone-a does not start` (the precondition from #24 stopped the test: no false PASS) | `sudo mkdir -p /mnt/c`: the launchers mount a tmpfs over `/mnt/c`, which does not exist on the runner and cannot be created under the read-only `/` |
+| 2 | `FAIL R6 ./check.sh not green in judge mode` | a real copy of the repo at `~/projects/paranoid-audit-infra`, not a symlink: zone-b hides `$HOME`, so a venv created under the workspace path lost its interpreter |
+| 3 | `fatal: invalid object name '9fc2474'` in `test_judge_t6.sh` | `fetch-depth: 0`: the test replays the attack on the old judge commit |
+| 4 | none: zone A 11/11, zone B 12/12, judge mode 20/20, residuals 32/32, T6 PASS, isolation 5/5 | |
+Also needed: `apt install bubblewrap socat jq`, `sysctl kernel.apparmor_restrict_unprivileged_userns=0`
+(Ubuntu 24.04 restricts unprivileged user namespaces), a fake Ollama (small HTTP server on
+127.0.0.1:11434) and a fake `~/.opencode/bin/opencode`. Mutation on CI: a branch with zone-a
+without `--clearenv` gave `FAIL A1 caller secrets leak into zone-a env` and a red job.
+Not in CI: `infra/test_ollama_bridge.sh` (real Ollama). `infra` can be added to `protect-main` as a
+required status check once it has stayed green.
+
 ## 4. Branch protection
 Ruleset `protect-main` (Settings -> Rules -> Rulesets), Enforcement: Active, bypass list empty,
 target: default branch. Rules: Restrict deletions, Block force pushes, Require a pull request
