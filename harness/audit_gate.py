@@ -20,7 +20,7 @@ RE_ALIGNAS = re.compile(r"\balignas\s*\(")
 RE_EXTERN_C = re.compile(r'extern\s+"C"')
 RE_THROW = re.compile(r"\bthrow\b")
 RE_IGNORE = re.compile(r"audit-gate:\s*ignore\s+(AG\d+)")
-RE_TRANSPARENT = re.compile(r'(extern\s+"C"|\bnamespace(\s+[A-Za-z_]\w*)?)\s*$')
+RE_TRANSPARENT = re.compile(r'(extern\s+"C?"|\bnamespace(\s+[A-Za-z_]\w*)?)\s*$')
 
 
 def _function_ids(code: str) -> List[int]:

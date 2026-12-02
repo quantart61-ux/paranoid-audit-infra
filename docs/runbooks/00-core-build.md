@@ -118,7 +118,7 @@ The real entry point came later: `risk_cli` (runbook 04, G1).
 | AG001 | error | fast-math flags or pragmas (they disable NaN/Inf detection) |
 | AG002 | warning | dynamic allocation in C++ (check it is not in a hot path) |
 | AG003 | error | `orjson` used without the sanitizer (Python `ast`, not regex) |
-| AG004 | error | sort/select in a C++ file that has no isfinite check at all |
+| AG004 | error | sort/select with no isfinite/isnan/isinf/sanitize call EARLIER in the SAME function (`extern "C"` and `namespace` blocks are transparent); matches names only, it does not prove the same array was checked |
 | AG005 | warning | `alignas` in an `extern "C"` struct |
 | AG006 | error | `throw` in code built with `-fno-exceptions` (written by a free model in Zone B, hardened by hand) |
 `# audit-gate: ignore` on a line suppresses it; every use is a deliberate, reviewed exception.
