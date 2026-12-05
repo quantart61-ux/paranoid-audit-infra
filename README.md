@@ -25,8 +25,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 Ubuntu 24.04 (tested on WSL2), g++ with C++20, Python 3.12. `check.sh` builds the core, runs the
 test suite twice (release, then ASan+UBSan), checks that the hot loop allocates nothing, runs the
-`audit-gate` scanner on the repo and runs the Fail->Pass benchmarks. Last run (2026-12-02): 587
-tests passed in both builds, `allocations_in_hot_loop=0`, 0 audit-gate findings. CI runs the same
+`audit-gate` scanner on the repo and runs the Fail->Pass benchmarks. Last run (2026-12-05, `d8c8b29`, a cloud
+container with Python 3.13, not the WSL2 setup above): 602 tests passed in both builds, `allocations_in_hot_loop=0`, 0 audit-gate findings. CI runs the same
 script on every pull request; `main` only changes through a pull request with that check green.
 
 ## Agent failures found by running them, not by reasoning
@@ -97,14 +97,17 @@ Case 2's "default" side is a plain sort written for the comparison, not anyone's
 | Hooks | `.claude/hooks/guard_paths.py` (protected paths), `.claude/hooks/stop_check.sh` (cannot stop while `check.sh` is red) | scripts run by Claude Code |
 | OS sandbox | Claude Code sandbox; `infra/launchers/zone-a`, `zone-b` | bubblewrap |
 | Judge | `infra/judge.sh`, `infra/zone_b_run.sh` | a fresh one-commit copy, pristine gate, read-only allow-list |
-| Merge | GitHub ruleset on `main` and on tags | a pull request with CI `check` green; no deletion or force push |
+| Merge | GitHub ruleset on `main` and on tags | a pull request with CI `check` and `infra` green; no deletion or force push |
 
 Zone A is an offline vault for private work: no network namespace route out, the local model reached
 only through a filtering Unix-socket bridge. Zone B is for cloud agents on public-grade code: empty
 `$HOME`, cleared environment, read-only `.git`, `.venv` and agent binaries.
 
-The agent writes code; the owner commits and pushes with one command (`scripts/ship.sh`), which
-refuses protected paths unless told otherwise and never runs agent-written code on the host.
+Claude Code on the owner's machine writes code but never pushes; the owner commits and pushes its
+work with one command (`scripts/ship.sh`), which refuses protected paths unless told otherwise and
+never runs agent-written code on the host. A separate reviewing Claude session may push a feature
+branch, open a pull request and merge it once every required check is green; the owner alone merges
+changes to `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.github/` or a ruleset (`CLAUDE.md` section 6).
 
 ## What is not proven
 
@@ -116,8 +119,9 @@ refuses protected paths unless told otherwise and never runs agent-written code 
 - `audit-gate` is a lint (regex plus Python `ast`), not a proof; its known false positives and
   misses are listed in `tests/fixtures/edge`.
 - ABI fuzzing uses hypothesis, not coverage-guided fuzzing; no other compiler or platform tested;
-  no power-loss test (process crashes and a real short write are tested, see T12/T14; a power
-  loss is not simulated).
+  power loss is only simulated (dm-flakey `drop_writes`, ext4, one machine: 20/20 runs clean on
+  2026-12-03, see T14). No run produced a torn tail, so that path is covered only by the dry mode
+  and the SIGKILL tests.
 - Breaker thresholds are defaults, not calibrated.
 - The Zone B experiment is one run of one model on one task: not a success rate
   (case study 8, `infra/results.md`).
